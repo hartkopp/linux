@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // SPDX-FileCopyrightText: Copyright (c) 2022-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
-#include <nvidia/conftest.h>
-
 #include "../include/m_ttcan.h"
 #include <linux/platform_device.h>
-#include <linux/nvpps.h>
 
 #define CAN_MSG_FLUSH_TIMEOUT	100
 static void mttcan_start(struct net_device *dev);
@@ -1056,14 +1053,10 @@ static void mttcan_timer_cb(struct timer_list *timer)
 {
 	unsigned long flags;
 	u64 tref;
-	int ret = 0;
 	struct mttcan_priv *priv = container_of(timer, struct mttcan_priv, timer);
 
 	raw_spin_lock_irqsave(&priv->tc_lock, flags);
-	ret = nvpps_get_ptp_ts(&tref);
-	if (ret != 0) {
-		tref = ktime_to_ns(ktime_get());
-	}
+	tref = ktime_to_ns(ktime_get());
 	timecounter_init(&priv->tc, &priv->cc, tref);
 	raw_spin_unlock_irqrestore(&priv->tc_lock, flags);
 	mod_timer(&priv->timer,
@@ -1442,7 +1435,6 @@ static int mttcan_handle_hwtstamp_set(struct mttcan_priv *priv,
 	unsigned long flags;
 	u64 tref;
 	bool rx_config_chg = false;
-	int ret = 0;
 
 	if (copy_from_user(&config, ifr->ifr_data,
 			   sizeof(struct hwtstamp_config)))
@@ -1488,18 +1480,16 @@ static int mttcan_handle_hwtstamp_set(struct mttcan_priv *priv,
 	if (rx_config_chg && (config.rx_filter == HWTSTAMP_FILTER_ALL)) {
 		mttcan_init_cyclecounter(priv);
 
-		/* we use TSC as base time for T194 and PTP for T186. */
+		/* we use TSC as base time for T194 and the kernel monotonic
+		 * clock otherwise
+		 */
 		if (priv->sinfo->use_external_timer) {
 			raw_spin_lock_irqsave(&priv->tc_lock, flags);
 			priv->hwts_rx_en = true;
 			raw_spin_unlock_irqrestore(&priv->tc_lock, flags);
 		} else {
 			raw_spin_lock_irqsave(&priv->tc_lock, flags);
-			ret = nvpps_get_ptp_ts(&tref);
-			if (ret != 0) {
-				dev_err(priv->device, "HW PTP not running\n");
-				tref = ktime_to_ns(ktime_get());
-			}
+			tref = ktime_to_ns(ktime_get());
 			timecounter_init(&priv->tc, &priv->cc, tref);
 			priv->hwts_rx_en = true;
 			raw_spin_unlock_irqrestore(&priv->tc_lock, flags);
@@ -1879,14 +1869,6 @@ static int mttcan_probe(struct platform_device *pdev)
 	ret = mttcan_hw_init(priv);
 	if (ret)
 		goto exit_free_device;
-
-#if defined(CONFIG_TEGRA_PROD_LEGACY)
-	priv->ttcan->prod_list = devm_tegra_prod_get(&pdev->dev);
-	if (IS_ERR_OR_NULL(priv->ttcan->prod_list)) {
-		dev_dbg(&pdev->dev, "Prod-setting not available\n");
-		priv->ttcan->prod_list = NULL;
-	}
-#endif
 
 	ret = register_mttcan_dev(dev);
 	if (ret) {

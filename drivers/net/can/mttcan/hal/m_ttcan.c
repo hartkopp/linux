@@ -9,10 +9,6 @@
 
 #define MTTCAN_INIT_TIMEOUT 1000
 
-#define MTTCAN_SPEED_5MBPS  5000000
-#define MTTCAN_SPEED_8MBPS_40MHZ  8000000  /* Exact 8 Mbps for 40MHz clock */
-#define MTTCAN_SPEED_8MBPS_50MHZ  8333333  /* Closest to 8 Mbps for 50MHz clock */
-
 void ttcan_print_version(struct ttcan_controller *ttcan)
 {
 	u32 crel, endn;
@@ -292,33 +288,6 @@ inline u32 ttcan_read_ecr(struct ttcan_controller *ttcan)
 	return ttcan_read32(ttcan, ADR_MTTCAN_ECR);
 }
 
-#if defined(CONFIG_TEGRA_PROD_LEGACY)
-static void tegra_mttcan_config_prod_settings(struct mttcan_priv *priv)
-{
-	struct ttcan_controller *ttcan = priv->ttcan;
-	char *prod_name;
-	int ret;
-
-	switch (ttcan->bt_config.data.bitrate) {
-	case MTTCAN_SPEED_5MBPS:
-		prod_name = "prod_c_can_5m";
-		break;
-	case MTTCAN_SPEED_8MBPS_40MHZ:
-	case MTTCAN_SPEED_8MBPS_50MHZ:
-		prod_name = "prod_c_can_8m";
-		break;
-	default:
-		prod_name = "prod_c_can_2m_1m";
-		break;
-	}
-
-	ret = tegra_prod_set_by_name(&ttcan->base, prod_name,
-				     ttcan->prod_list);
-	if (ret == 0)
-		dev_dbg(priv->device, "setting prod: %s\n", prod_name);
-}
-#endif
-
 int ttcan_set_bitrate(struct mttcan_priv *priv)
 {
 	struct ttcan_controller *ttcan = priv->ttcan;
@@ -371,11 +340,6 @@ int ttcan_set_bitrate(struct mttcan_priv *priv)
 			dev_err(priv->device, "%s: Fast bitrate configuration failed\n", __func__);
 			return ret;
 		}
-
-#if defined(CONFIG_TEGRA_PROD_LEGACY)
-		if (ttcan->prod_list)
-			tegra_mttcan_config_prod_settings(priv);
-#endif
 
 		temp_reg = cccr_reg = ttcan_read32(ttcan, ADR_MTTCAN_CCCR);
 		if (ttcan->bt_config.fd_flags & CAN_FD_FLAG)
