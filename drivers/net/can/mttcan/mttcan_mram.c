@@ -3,7 +3,7 @@
  * Copyright (c) 2022-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  */
 
-#include "../include/m_ttcan.h"
+#include "mttcan.h"
 
 int ttcan_read_txevt_ram(struct ttcan_controller *ttcan, u32 read_addr,
 				struct mttcan_tx_evt_element *txevt)

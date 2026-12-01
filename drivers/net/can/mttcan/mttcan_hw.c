@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright (c) 2022-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  */
 
-#include "../include/m_ttcan.h"
+#include "mttcan.h"
 #include <asm/io.h>
 #include <linux/delay.h>
 

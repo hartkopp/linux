@@ -3,7 +3,7 @@
  * Copyright (c) 2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  */
 
-#include "../include/m_ttcan.h"
+#include "mttcan.h"
 
 void ttcan_clear_intr(struct ttcan_controller *ttcan)
 {
