@@ -44,19 +44,6 @@ int ttcan_write32_check(struct ttcan_controller *ttcan,
 	return -EIO;
 }
 
-inline void ttcan_set_ok(struct ttcan_controller *ttcan)
-{
-	u32 val;
-
-	/* no glue registers (e.g. STM32MP15) */
-	if (!ttcan->xbase)
-		return;
-
-	val = ttcan_xread32(ttcan, ADDR_M_TTCAN_CNTRL_REG);
-	val |= M_TTCAN_CNTRL_REG_COK;
-	ttcan_xwrite32(ttcan, ADDR_M_TTCAN_CNTRL_REG, val);
-}
-
 int ttcan_set_init(struct ttcan_controller *ttcan)
 {
 	u32 cccr_reg;
@@ -919,18 +906,6 @@ void ttcan_set_xtd_id_filter_addr(struct ttcan_controller *ttcan)
 
 }
 
-inline void ttcan_set_timestamp_offset_sel(struct ttcan_controller *ttcan)
-{
-	u32 val;
-
-	if (!ttcan->xbase)
-		return;
-
-	val = ttcan_xread32(ttcan, ADDR_M_TTCAN_TIME_STAMP);
-	val |= M_TTCAN_TIME_STAMP_OFFSET_SEL;
-	ttcan_xwrite32(ttcan, ADDR_M_TTCAN_TIME_STAMP, val);
-}
-
 void ttcan_set_time_stamp_conf(struct ttcan_controller *ttcan,
 			       u16 timer_prescalar,
 			       enum ttcan_timestamp_source timer_type)
@@ -938,7 +913,6 @@ void ttcan_set_time_stamp_conf(struct ttcan_controller *ttcan,
 	u32 tscc = 0;
 
 	if (timer_type == TS_EXTERNAL) {
-		ttcan_set_timestamp_offset_sel(ttcan);
 		tscc = (timer_type << MTT_TSCC_TSS_SHIFT) & MTT_TSCC_TSS_MASK;
 	} else {
 		if (timer_prescalar > 15)

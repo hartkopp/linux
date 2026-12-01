@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // SPDX-FileCopyrightText: Copyright (c) 2022-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
-#include <clocksource/arm_arch_timer.h>
 #include <linux/math64.h>
 #include <linux/platform_device.h>
 
@@ -10,36 +9,11 @@
 #define CAN_MSG_FLUSH_TIMEOUT	100
 static void mttcan_start(struct net_device *dev);
 
-static u64 mttcan_extend_timestamp(u16 captured, u64 tsc, u32 shift)
-{
-	u64 aligned_capture;
-	u64 masked_tsc;
-	u64 top_tsc;
-
-	aligned_capture = ((u64)captured) << shift;
-	masked_tsc = tsc & (MTTCAN_TSC_MASK << shift);
-	top_tsc = (tsc >> (MTTCAN_TSC_SIZE + shift)) <<
-		  (MTTCAN_TSC_SIZE + shift);
-
-	/* Capture is assumed in the past. If there was no rollover on the
-	 * 16 bits, masked_tsc >= aligned_capture, top_tsc can be used as is.
-	 * If there was a rollover on the 16 bits, masked tsc <
-	 * masked tsc < aligned_capture and top_tsc must be decreased
-	 * (by one rollover of CAN timestamp)
-	 */
-	if (masked_tsc < aligned_capture)
-		top_tsc = top_tsc - (0x1ULL << (MTTCAN_TSC_SIZE + shift));
-
-	return (top_tsc | aligned_capture);
-}
-
 static int mttcan_hw_init(struct mttcan_priv *priv)
 {
 	int err = 0;
 	u32 ie = 0, ttie = 0;
 	struct ttcan_controller *ttcan = priv->ttcan;
-
-	ttcan_set_ok(ttcan);
 
 	if (!priv->poll) {
 		ie = 0x3BBEF7FF;
@@ -71,10 +45,7 @@ static int mttcan_hw_init(struct mttcan_priv *priv)
 	ttcan_set_std_id_filter_addr(ttcan);
 	ttcan_set_xtd_id_filter_addr(ttcan);
 
-	if (priv->sinfo->use_external_timer)
-		ttcan_set_time_stamp_conf(ttcan, 9, TS_EXTERNAL);
-	else
-		ttcan_set_time_stamp_conf(ttcan, 9, TS_INTERNAL);
+	ttcan_set_time_stamp_conf(ttcan, 9, TS_INTERNAL);
 
 	ttcan_set_txevt_fifo_conf(ttcan);
 	ttcan_set_tx_buffer_addr(ttcan);
@@ -135,8 +106,6 @@ static int mttcan_hw_reinit(const struct mttcan_priv *priv)
 	/* initialize mttcan message RAM with 0s */
 	ttcan_mesg_ram_init(ttcan);
 
-	ttcan_set_ok(ttcan);
-
 	err = ttcan_set_config_change_enable(ttcan);
 	if (err)
 		return err;
@@ -195,60 +164,8 @@ static const struct can_bittiming_const mttcan_data_bittiming_const = {
 	.brp_inc = 1,
 };
 
-static const struct tegra_mttcan_soc_info t186_mttcan_sinfo = {
-	.enable_clocks = true,
-	.set_can_core_clk = false,
-	.can_core_clk_rate = 40000000,
-	.can_clk_rate = 40000000,
-	.use_external_timer = false,
-	.control_reset = true,
-	.glue_regs = true,
-	.set_clk_rate = true,
-	.host_clk_name = "can_host",
-	.can_clk_name = "can",
-};
-
-static const struct tegra_mttcan_soc_info t194_mttcan_sinfo = {
-	.enable_clocks = true,
-	.set_can_core_clk = true,
-	.can_core_clk_rate = 50000000,
-	.can_clk_rate = 200000000,
-	.use_external_timer = true,
-	.control_reset = true,
-	.glue_regs = true,
-	.set_clk_rate = true,
-	.host_clk_name = "can_host",
-	.can_clk_name = "can",
-};
-
-static const struct tegra_mttcan_soc_info t264_mttcan_sinfo = {
-	.enable_clocks = false,
-	.set_can_core_clk = false,
-	.can_core_clk_rate = 40000000,
-	.can_clk_rate = 40000000,
-	.use_external_timer = false,
-	.control_reset = false,
-	.glue_regs = true,
-};
-
-/* STM32MP15 FDCAN1: M_TTCAN, message RAM shared with FDCAN2 (M_CAN) */
-static const struct tegra_mttcan_soc_info stm32mp15_mttcan_sinfo = {
-	.enable_clocks = true,
-	.set_can_core_clk = false,
-	.use_external_timer = false,
-	.control_reset = true,
-	.shared_reset = true,
-	.glue_regs = false,
-	.set_clk_rate = false,
-	.host_clk_name = "hclk",
-	.can_clk_name = "cclk",
-};
-
 static const struct of_device_id mttcan_of_table[] = {
-	{ .compatible = "nvidia,tegra186-mttcan", .data = &t186_mttcan_sinfo},
-	{ .compatible = "nvidia,tegra194-mttcan", .data = &t194_mttcan_sinfo},
-	{ .compatible = "nvidia,tegra264-mttcan", .data = &t264_mttcan_sinfo},
-	{ .compatible = "st,stm32mp15-mttcan", .data = &stm32mp15_mttcan_sinfo},
+	{ .compatible = "st,stm32mp15-mttcan" },
 	{},
 };
 
@@ -307,23 +224,12 @@ static void mttcan_rx_hwtstamp(struct mttcan_priv *priv,
 			       struct sk_buff *skb, struct ttcanfd_frame *msg)
 {
 	u64 ns;
-	u64 tsc, extended_tsc;
 	unsigned long flags;
 	struct skb_shared_hwtstamps *hwtstamps = skb_hwtstamps(skb);
 
-	if (priv->sinfo->use_external_timer) {
-		/* Read the current TSC and calculate the MSB of captured
-		 * CAN TSC timestamp. Finally convert it to nsec.
-		 */
-		tsc = arch_timer_read_counter();
-		extended_tsc = mttcan_extend_timestamp(msg->tstamp, tsc,
-						       TSC_REF_CLK_SHIFT);
-		ns = extended_tsc << 5;
-	} else {
-		raw_spin_lock_irqsave(&priv->tc_lock, flags);
-		ns = timecounter_cyc2time(&priv->tc, msg->tstamp);
-		raw_spin_unlock_irqrestore(&priv->tc_lock, flags);
-	}
+	raw_spin_lock_irqsave(&priv->tc_lock, flags);
+	ns = timecounter_cyc2time(&priv->tc, msg->tstamp);
+	raw_spin_unlock_irqrestore(&priv->tc_lock, flags);
 
 	memset(hwtstamps, 0, sizeof(struct skb_shared_hwtstamps));
 	hwtstamps->hwtstamp = ns_to_ktime(ns);
@@ -1278,39 +1184,17 @@ static void mttcan_work(struct work_struct *work)
 
 static int mttcan_power_up(struct mttcan_priv *priv)
 {
-	int level;
 	mttcan_pm_runtime_get_sync(priv);
-
-	if (priv->gpio_can_stb.gpio) {
-		level = !priv->gpio_can_stb.active_low;
-		gpiod_direction_output(priv->gpio_can_stb.gpio, level);
-	}
-
-	if (priv->gpio_can_en.gpio) {
-		level = !priv->gpio_can_en.active_low;
-		gpiod_direction_output(priv->gpio_can_en.gpio, level);
-	}
 
 	return ttcan_set_power(priv->ttcan, 1);
 }
 
 static int mttcan_power_down(struct net_device *dev)
 {
-	int level;
 	struct mttcan_priv *priv = netdev_priv(dev);
 
 	if (ttcan_set_power(priv->ttcan, 0))
 		return -ETIMEDOUT;
-
-	if (priv->gpio_can_stb.gpio) {
-		level = priv->gpio_can_stb.active_low;
-		gpiod_direction_output(priv->gpio_can_stb.gpio, level);
-	}
-
-	if (priv->gpio_can_en.gpio) {
-		level = priv->gpio_can_en.active_low;
-		gpiod_direction_output(priv->gpio_can_en.gpio, level);
-	}
 
 	mttcan_pm_runtime_put_sync(priv);
 
@@ -1437,19 +1321,8 @@ static void mttcan_init_cyclecounter(struct mttcan_priv *priv)
 	priv->cc.mask = CLOCKSOURCE_MASK(16);
 	priv->cc.shift = 0;
 
-	if (priv->sinfo->use_external_timer) {
-		/* external timer is driven by TSC_REF_CLK and uses
-		 * bit [5:20] of that 64 bit timer by default. By
-		 * selecting OFFSET_SEL as 4, we are now using bit
-		 * [9:24] and thats why multiplication by 512 (2^9)
-		 */
-		priv->cc.mult = ((u64)NSEC_PER_SEC * 512) /
-			TSC_REF_CLK_RATE;
-	} else {
-		priv->cc.mult = div_u64((u64)NSEC_PER_SEC *
-					priv->ttcan->ts_prescalar,
-					priv->ttcan->bt_config.nominal.bitrate);
-	}
+	priv->cc.mult = div_u64((u64)NSEC_PER_SEC * priv->ttcan->ts_prescalar,
+				priv->ttcan->bt_config.nominal.bitrate);
 }
 
 static int mttcan_handle_hwtstamp_set(struct mttcan_priv *priv,
@@ -1484,8 +1357,8 @@ static int mttcan_handle_hwtstamp_set(struct mttcan_priv *priv,
 		break;
 		/* time stamp any incoming packet */
 	case HWTSTAMP_FILTER_ALL:
-		if ((!priv->sinfo->use_external_timer) &&
-		    (priv->can.ctrlmode & CAN_CTRLMODE_FD)) {
+		/* the internal timestamp counter counts nominal bit times */
+		if (priv->can.ctrlmode & CAN_CTRLMODE_FD) {
 			netdev_err(priv->dev,
 				   "HW Timestamp not supported in FD mode\n");
 			return -ERANGE;
@@ -1504,23 +1377,15 @@ static int mttcan_handle_hwtstamp_set(struct mttcan_priv *priv,
 	if (rx_config_chg && (config.rx_filter == HWTSTAMP_FILTER_ALL)) {
 		mttcan_init_cyclecounter(priv);
 
-		/* we use TSC as base time for T194 and the kernel monotonic
-		 * clock otherwise
-		 */
-		if (priv->sinfo->use_external_timer) {
-			raw_spin_lock_irqsave(&priv->tc_lock, flags);
-			priv->hwts_rx_en = true;
-			raw_spin_unlock_irqrestore(&priv->tc_lock, flags);
-		} else {
-			raw_spin_lock_irqsave(&priv->tc_lock, flags);
-			tref = ktime_to_ns(ktime_get());
-			timecounter_init(&priv->tc, &priv->cc, tref);
-			priv->hwts_rx_en = true;
-			raw_spin_unlock_irqrestore(&priv->tc_lock, flags);
+		/* the kernel monotonic clock is the time base */
+		raw_spin_lock_irqsave(&priv->tc_lock, flags);
+		tref = ktime_to_ns(ktime_get());
+		timecounter_init(&priv->tc, &priv->cc, tref);
+		priv->hwts_rx_en = true;
+		raw_spin_unlock_irqrestore(&priv->tc_lock, flags);
 
-			mod_timer(&priv->timer, jiffies +
-				(msecs_to_jiffies(MTTCAN_HWTS_ROLLOVER)));
-		}
+		mod_timer(&priv->timer, jiffies +
+			  (msecs_to_jiffies(MTTCAN_HWTS_ROLLOVER)));
 	}
 
 	return (copy_to_user(ifr->ifr_data, &config,
@@ -1579,28 +1444,16 @@ static int mttcan_prepare_clock(struct mttcan_priv *priv)
 
 	mttcan_pm_runtime_enable(priv);
 
-	if (!priv->sinfo->enable_clocks)
-		return 0;
-
-	err = clk_prepare_enable(priv->can_clk);
+	err = clk_prepare_enable(priv->host_clk);
 	if (err) {
-		dev_err(priv->device, "CAN clk enable failed\n");
+		dev_err(priv->device, "hclk enable failed\n");
 		return err;
 	}
 
-	err = clk_prepare_enable(priv->host_clk);
+	err = clk_prepare_enable(priv->can_clk);
 	if (err) {
-		dev_err(priv->device, "CAN_HOST clk enable failed\n");
-		clk_disable_unprepare(priv->can_clk);
-	}
-
-	if (priv->sinfo->set_can_core_clk) {
-		err = clk_prepare_enable(priv->core_clk);
-		if (err) {
-			dev_err(priv->device, "CAN_CORE clk enable failed\n");
-			clk_disable_unprepare(priv->host_clk);
-			clk_disable_unprepare(priv->can_clk);
-		}
+		dev_err(priv->device, "cclk enable failed\n");
+		clk_disable_unprepare(priv->host_clk);
 	}
 
 	return err;
@@ -1608,14 +1461,8 @@ static int mttcan_prepare_clock(struct mttcan_priv *priv)
 
 static void mttcan_unprepare_clock(struct mttcan_priv *priv)
 {
-	if (!priv->sinfo->enable_clocks)
-		return;
-
-	if (priv->sinfo->set_can_core_clk)
-		clk_disable_unprepare(priv->core_clk);
-
-	clk_disable_unprepare(priv->host_clk);
 	clk_disable_unprepare(priv->can_clk);
+	clk_disable_unprepare(priv->host_clk);
 }
 
 static void unregister_mttcan_dev(struct net_device *dev)
@@ -1634,115 +1481,25 @@ static void free_mttcan_dev(struct net_device *dev)
 	free_candev(dev);
 }
 
-static int set_can_clk_src_and_rate(struct mttcan_priv *priv)
+static int mttcan_get_clocks(struct mttcan_priv *priv)
 {
-	int ret  = 0;
-	unsigned long rate = priv->sinfo->can_clk_rate;
-	unsigned long new_rate = 0;
-	struct clk *host_clk = NULL, *can_clk = NULL, *core_clk = NULL;
-	struct clk *pclk = NULL;
-	const char *pclk_name;
+	priv->host_clk = devm_clk_get(priv->device, "hclk");
+	if (IS_ERR(priv->host_clk))
+		return dev_err_probe(priv->device, PTR_ERR(priv->host_clk),
+				     "no hclk clock defined\n");
 
-	if (!priv->sinfo->enable_clocks) {
-		/* Provide a fixed clock rate to can struct if clocks
-		   do not need to be enabled by driver. This is required
-		   for bitrate setting by CAN core driver.
-		*/
-		priv->can.clock.freq = rate;
-		return 0;
-	}
+	priv->can_clk = devm_clk_get(priv->device, "cclk");
+	if (IS_ERR(priv->can_clk))
+		return dev_err_probe(priv->device, PTR_ERR(priv->can_clk),
+				     "no cclk clock defined\n");
 
-	host_clk = devm_clk_get(priv->device, priv->sinfo->host_clk_name);
-	if (IS_ERR(host_clk))
-		return dev_err_probe(priv->device, PTR_ERR(host_clk),
-				     "no %s clock defined\n",
-				     priv->sinfo->host_clk_name);
-
-	can_clk = devm_clk_get(priv->device, priv->sinfo->can_clk_name);
-	if (IS_ERR(can_clk))
-		return dev_err_probe(priv->device, PTR_ERR(can_clk),
-				     "no %s clock defined\n",
-				     priv->sinfo->can_clk_name);
-
-	if (!priv->sinfo->set_clk_rate) {
-		/* clock parents and rates are set up by the device tree
-		 * (e.g. assigned-clocks) - use the clocks as they are
-		 */
-		priv->can_clk = can_clk;
-		priv->host_clk = host_clk;
-		priv->can.clock.freq = clk_get_rate(can_clk);
-		if (!priv->can.clock.freq) {
-			dev_err(priv->device, "%s clock rate is 0\n",
-				priv->sinfo->can_clk_name);
-			return -EINVAL;
-		}
-		return 0;
-	}
-
-	if (priv->sinfo->set_can_core_clk) {
-		core_clk = devm_clk_get(priv->device, "can_core");
-		if (IS_ERR(core_clk)) {
-			dev_err(priv->device, "no CAN_CORE clock defined\n");
-			return -ENODEV;
-		}
-	}
-
-	ret = of_property_read_string(priv->device->of_node,
-			"pll_source", &pclk_name);
-	if (ret) {
-		dev_warn(priv->device, "pll source not defined\n");
-		return -ENODEV;
-	}
-
-	pclk = clk_get(priv->device, pclk_name);
-	if (IS_ERR(pclk)) {
-		dev_warn(priv->device, "%s clock not defined\n", pclk_name);
-		return -ENODEV;
-	}
-
-	ret = clk_set_parent(can_clk, pclk);
-	if (ret) {
-		dev_warn(priv->device, "unable to set CAN_CLK parent\n");
-		return -ENODEV;
-	}
-
-	new_rate = clk_round_rate(can_clk, rate);
-	if (!new_rate)
-		dev_warn(priv->device, "incorrect CAN clock rate\n");
-
-	ret = clk_set_rate(can_clk, new_rate > 0 ? new_rate : rate);
-	if (ret) {
-		dev_warn(priv->device, "unable to set CAN clock rate\n");
+	/* clock parents and rates are set up by the device tree
+	 * (e.g. assigned-clocks) - use the clocks as they are
+	 */
+	priv->can.clock.freq = clk_get_rate(priv->can_clk);
+	if (!priv->can.clock.freq) {
+		dev_err(priv->device, "cclk clock rate is 0\n");
 		return -EINVAL;
-	}
-
-	ret = clk_set_rate(host_clk, new_rate > 0 ? new_rate : rate);
-	if (ret) {
-		dev_warn(priv->device, "unable to set CAN_HOST clock rate\n");
-		return -EINVAL;
-	}
-
-	if (priv->sinfo->set_can_core_clk) {
-		rate = priv->sinfo->can_core_clk_rate;
-		new_rate = clk_round_rate(core_clk, rate);
-		if (!new_rate)
-			dev_warn(priv->device, "incorrect CAN_CORE clock rate\n");
-
-		ret = clk_set_rate(core_clk, new_rate > 0 ? new_rate : rate);
-		if (ret) {
-			dev_warn(priv->device, "unable to set CAN_CORE clock rate\n");
-			return -EINVAL;
-		}
-	}
-
-	priv->can_clk = can_clk;
-	priv->host_clk = host_clk;
-
-	if (priv->sinfo->set_can_core_clk) {
-		priv->core_clk = core_clk;
-		priv->can.clock.freq = clk_get_rate(core_clk);
-	} else {
-		priv->can.clock.freq = clk_get_rate(can_clk);
 	}
 
 	return 0;
@@ -1750,55 +1507,31 @@ static int set_can_clk_src_and_rate(struct mttcan_priv *priv)
 
 static int mttcan_controller_reset(struct mttcan_priv *priv)
 {
-	int ret = 0;
 	struct reset_control *rstc;
 
-	if (!priv->sinfo->control_reset)
-		goto exit;
+	/* The reset line is shared with other CAN controllers (e.g. the
+	 * M_CAN FDCAN2 of the STM32MP15): do not trigger a reset, just keep
+	 * the reset deasserted while the driver is bound.
+	 */
+	rstc = devm_reset_control_get_optional_shared_deasserted(priv->device,
+								 NULL);
+	if (IS_ERR(rstc))
+		return dev_err_probe(priv->device, PTR_ERR(rstc),
+				     "failed to get shared reset\n");
 
-	if (priv->sinfo->shared_reset) {
-		/* The reset line is shared with other CAN controllers (e.g.
-		 * the M_CAN FDCAN2 of the STM32MP15): do not trigger a reset,
-		 * just keep the reset deasserted while the driver is bound.
-		 */
-		rstc = devm_reset_control_get_optional_shared_deasserted(priv->device,
-									 NULL);
-		if (IS_ERR(rstc))
-			ret = dev_err_probe(priv->device, PTR_ERR(rstc),
-					    "failed to get shared reset\n");
-		goto exit;
-	}
-
-	rstc = devm_reset_control_get(priv->device, "can");
-	if (IS_ERR(rstc)) {
-		dev_err(priv->device, "Missing controller reset\n");
-		ret = PTR_ERR(rstc);
-		goto exit;
-	}
-
-	reset_control_reset(rstc);
-exit:
-	return ret;
+	return 0;
 }
 
 static int mttcan_probe(struct platform_device *pdev)
 {
 	int ret = 0;
 	int irq = 0;
-	void __iomem *regs = NULL, *xregs = NULL;
+	void __iomem *regs = NULL;
 	void __iomem *mram_addr = NULL;
 	struct net_device *dev;
 	struct mttcan_priv *priv;
-	struct resource *ext_res;
 	struct resource *mesg_ram, *ctrl_res;
-	const struct tegra_mttcan_soc_info *sinfo;
 	struct device_node *np;
-
-	sinfo = of_device_get_match_data(&pdev->dev);
-	if (!sinfo) {
-		dev_err(&pdev->dev, "No device match found\n");
-		return -EINVAL;
-	}
 
 	np = pdev->dev.of_node;
 	if (!np) {
@@ -1824,27 +1557,13 @@ static int mttcan_probe(struct platform_device *pdev)
 
 	dev->irq = irq;
 	priv = netdev_priv(dev);
-	priv->sinfo = sinfo;
 	priv->device = &pdev->dev;
 
-	if (sinfo->glue_regs) {
-		/* Tegra:
-		 * mem0 Controller Register Space
-		 * mem1 Controller Extra Registers Space
-		 * mem2 Controller Messege RAM Space
-		 */
-		ctrl_res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-		ext_res  = platform_get_resource(pdev, IORESOURCE_MEM, 1);
-		mesg_ram = platform_get_resource(pdev, IORESOURCE_MEM, 2);
-	} else {
-		/* same resource names as the M_CAN driver */
-		ctrl_res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
-							"m_can");
-		ext_res = NULL;
-		mesg_ram = platform_get_resource_byname(pdev, IORESOURCE_MEM,
-							"message_ram");
-	}
-	if (!ctrl_res || (sinfo->glue_regs && !ext_res) || !mesg_ram) {
+	/* same resource names as the M_CAN driver */
+	ctrl_res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "m_can");
+	mesg_ram = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+						"message_ram");
+	if (!ctrl_res || !mesg_ram) {
 		ret = -ENODEV;
 		dev_err(&pdev->dev, "Resource allocation failed\n");
 		goto exit_free_can;
@@ -1857,8 +1576,6 @@ static int mttcan_probe(struct platform_device *pdev)
 	}
 
 	regs = devm_ioremap_resource(&pdev->dev, ctrl_res);
-	if (ext_res)
-		xregs = devm_ioremap_resource(&pdev->dev, ext_res);
 
 	/* The message RAM may be shared with other CAN controllers (e.g.
 	 * on the STM32MP15): map it without requesting the region.
@@ -1868,24 +1585,17 @@ static int mttcan_probe(struct platform_device *pdev)
 	if (!mram_addr)
 		mram_addr = IOMEM_ERR_PTR(-ENOMEM);
 
-	if (IS_ERR(mram_addr) || IS_ERR(xregs) || IS_ERR(regs)) {
+	if (IS_ERR(mram_addr) || IS_ERR(regs)) {
 		dev_err(&pdev->dev, "failed to map can port\n");
 		ret = -ENOMEM;
 		goto exit_free_can;
 	}
 
-	ret = set_can_clk_src_and_rate(priv);
+	ret = mttcan_get_clocks(priv);
 	if (ret)
 		goto exit_free_can;
 
 	/* set device-tree properties */
-	priv->gpio_can_en.gpio = devm_gpiod_get_optional(&pdev->dev,
-					"gpio_can_en", 0);
-	priv->gpio_can_en.active_low = GPIOD_OUT_LOW;
-	priv->gpio_can_stb.gpio = devm_gpiod_get_optional(&pdev->dev,
-					"gpio_can_stb", 0);
-	priv->gpio_can_stb.active_low = GPIOD_OUT_LOW;
-	priv->instance = of_alias_get_id(np, "mttcan");
 	priv->poll = of_property_read_bool(np, "use-polling");
 
 	if (of_property_read_u32_array(np, "tt-param", priv->tt_param, 2) != 0) {
@@ -1921,10 +1631,8 @@ static int mttcan_probe(struct platform_device *pdev)
 	}
 	memset(priv->ttcan, 0, sizeof(struct ttcan_controller));
 	priv->ttcan->base = regs;
-	priv->ttcan->xbase = xregs;
 	priv->ttcan->mram_base = mesg_ram->start;
 	priv->ttcan->mram_size = mesg_ram->end - mesg_ram->start + 1;
-	priv->ttcan->id = priv->instance;
 	priv->ttcan->mram_vbase = mram_addr;
 	INIT_LIST_HEAD(&priv->ttcan->rx_q0);
 	INIT_LIST_HEAD(&priv->ttcan->rx_q1);
