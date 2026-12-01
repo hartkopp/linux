@@ -601,7 +601,7 @@ static int mttcan_do_set_bittiming(struct net_device *dev)
 		return err;
 	}
 
-	netdev_info(priv->dev, "Bitrate set\n");
+	netdev_dbg(priv->dev, "bitrate set\n");
 	return 0;
 }
 
@@ -612,7 +612,7 @@ static void mttcan_controller_config(struct net_device *dev)
 	/* set CCCR.INIT and then CCCR.CCE */
 	ttcan_set_config_change_enable(priv->ttcan);
 
-	pr_info("%s: ctrlmode %x\n", __func__, priv->can.ctrlmode);
+	netdev_dbg(dev, "ctrlmode 0x%x\n", priv->can.ctrlmode);
 	/* enable automatic retransmission */
 	if ((priv->can.ctrlmode & CAN_CTRLMODE_ONE_SHOT) ||
 		priv->tt_param[0])
@@ -1315,9 +1315,8 @@ static int mttcan_probe(struct platform_device *pdev)
 
 	/* set device-tree properties */
 
-	if (of_property_read_u32_array(np, "tt-param", priv->tt_param, 2) != 0) {
-		pr_info("TT CAN feature is not supported\n");
-	}
+	/* optional: time-triggered operation (tt-param = <tt_enable tt_stop>) */
+	of_property_read_u32_array(np, "tt-param", priv->tt_param, 2);
 
 	ret = -EINVAL;
 	if (of_property_read_u32_array(np, "tx-config",
@@ -1377,8 +1376,9 @@ static int mttcan_probe(struct platform_device *pdev)
 
 	timer_setup(&priv->timer, mttcan_timer_cb, 0);
 
-	dev_info(&dev->dev, "%s device registered (regs=%p, irq=%d)\n",
-		 KBUILD_MODNAME, priv->ttcan->base, dev->irq);
+	netdev_info(dev, "%s device registered (irq=%d, %s mode)\n",
+		    KBUILD_MODNAME, dev->irq,
+		    priv->tt_param[0] ? "time-triggered" : "event-driven");
 
 	return 0;
 
@@ -1401,8 +1401,6 @@ static int mttcan_remove(struct platform_device *pdev)
 {
 	struct net_device *dev = platform_get_drvdata(pdev);
 	struct mttcan_priv *priv = netdev_priv(dev);
-
-	dev_info(&dev->dev, "%s\n", __func__);
 
 	timer_delete_sync(&priv->timer);
 	mttcan_delete_sys_files(&dev->dev);
