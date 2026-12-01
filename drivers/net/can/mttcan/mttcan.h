@@ -55,7 +55,6 @@
 struct mttcan_priv {
 	struct can_priv can;
 	struct ttcan_controller *ttcan;
-	struct delayed_work drv_restart_work;
 	struct can_rx_offload offload;
 	struct net_device *dev;
 	struct device *device;
@@ -335,7 +334,6 @@ struct ttcan_controller {
 	size_t mram_base;
 	u32    mram_size;
 	u8 tx_buf_dlc[32];
-	u32 proto_state;
 	u32 intr_enable_reg;
 	u32 intr_tt_enable_reg;
 	u32 ts_prescalar;
@@ -432,7 +430,6 @@ int ttcan_write32_check(struct ttcan_controller *ttcan,
 			int offset, u32 val, u32 mask);
 int ttcan_set_init(struct ttcan_controller *ttcan);
 int ttcan_reset_init(struct ttcan_controller *ttcan);
-void ttcan_bus_off_seq(struct ttcan_controller *ttcan);
 int ttcan_set_power(struct ttcan_controller *ttcan, int value);
 int ttcan_set_config_change_enable(struct ttcan_controller *ttcan);
 void ttcan_reset_config_change_enable(struct ttcan_controller *ttcan);
