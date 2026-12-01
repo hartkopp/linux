@@ -276,11 +276,9 @@ static void mttcan_read_frame(struct mttcan_priv *priv, u32 read_addr)
 		cf->len = min_t(u8, msg.d_len, CAN_MAX_DLEN);
 	}
 
-	if (!(cf->can_id & CAN_RTR_FLAG)) {
+	/* rx_packets/rx_bytes are counted by can_rx_offload_napi_poll() */
+	if (!(cf->can_id & CAN_RTR_FLAG))
 		memcpy(cf->data, msg.data, cf->len);
-		stats->rx_bytes += cf->len;
-	}
-	stats->rx_packets++;
 
 	if (priv->hwts_rx_en)
 		mttcan_rx_hwtstamp(priv, skb, &msg);
