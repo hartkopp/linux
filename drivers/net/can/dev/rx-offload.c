@@ -10,6 +10,7 @@
 
 struct can_rx_offload_cb {
 	u32 timestamp;
+	bool echo;	/* looped back TX frame, not counted as RX */
 };
 
 static inline struct can_rx_offload_cb *
@@ -52,9 +53,10 @@ static int can_rx_offload_napi_poll(struct napi_struct *napi, int quota)
 	while ((work_done < quota) &&
 	       (skb = skb_dequeue(&offload->skb_queue))) {
 		struct can_frame *cf = (struct can_frame *)skb->data;
+		const struct can_rx_offload_cb *cb = can_rx_offload_get_cb(skb);
 
 		work_done++;
-		if (!(cf->can_id & CAN_ERR_FLAG)) {
+		if (!(cf->can_id & CAN_ERR_FLAG) && !cb->echo) {
 			stats->rx_packets++;
 			if (!(cf->can_id & CAN_RTR_FLAG))
 				stats->rx_bytes += cf->len;
@@ -168,6 +170,7 @@ can_rx_offload_offload_one(struct can_rx_offload *offload, unsigned int n)
 	/* Mailbox was read. */
 	cb = can_rx_offload_get_cb(skb);
 	cb->timestamp = timestamp;
+	cb->echo = false;
 
 	return skb;
 }
@@ -219,8 +222,9 @@ int can_rx_offload_irq_offload_fifo(struct can_rx_offload *offload)
 }
 EXPORT_SYMBOL_GPL(can_rx_offload_irq_offload_fifo);
 
-int can_rx_offload_queue_timestamp(struct can_rx_offload *offload,
-				   struct sk_buff *skb, u32 timestamp)
+static int __can_rx_offload_queue_timestamp(struct can_rx_offload *offload,
+					    struct sk_buff *skb, u32 timestamp,
+					    bool echo)
 {
 	struct can_rx_offload_cb *cb;
 
@@ -232,11 +236,18 @@ int can_rx_offload_queue_timestamp(struct can_rx_offload *offload,
 
 	cb = can_rx_offload_get_cb(skb);
 	cb->timestamp = timestamp;
+	cb->echo = echo;
 
 	__skb_queue_add_sort(&offload->skb_irq_queue, skb,
 			     can_rx_offload_compare);
 
 	return 0;
+}
+
+int can_rx_offload_queue_timestamp(struct can_rx_offload *offload,
+				   struct sk_buff *skb, u32 timestamp)
+{
+	return __can_rx_offload_queue_timestamp(offload, skb, timestamp, false);
 }
 EXPORT_SYMBOL_GPL(can_rx_offload_queue_timestamp);
 
@@ -255,7 +266,7 @@ can_rx_offload_get_echo_skb_queue_timestamp(struct can_rx_offload *offload,
 	if (!skb)
 		return 0;
 
-	err = can_rx_offload_queue_timestamp(offload, skb, timestamp);
+	err = __can_rx_offload_queue_timestamp(offload, skb, timestamp, true);
 	if (err) {
 		stats->rx_errors++;
 		stats->tx_fifo_errors++;
@@ -265,18 +276,29 @@ can_rx_offload_get_echo_skb_queue_timestamp(struct can_rx_offload *offload,
 }
 EXPORT_SYMBOL_GPL(can_rx_offload_get_echo_skb_queue_timestamp);
 
-int can_rx_offload_queue_tail(struct can_rx_offload *offload,
-			      struct sk_buff *skb)
+static int __can_rx_offload_queue_tail(struct can_rx_offload *offload,
+				       struct sk_buff *skb, bool echo)
 {
+	struct can_rx_offload_cb *cb;
+
 	if (skb_queue_len(&offload->skb_queue) >
 	    offload->skb_queue_len_max) {
 		dev_kfree_skb_any(skb);
 		return -ENOBUFS;
 	}
 
+	cb = can_rx_offload_get_cb(skb);
+	cb->echo = echo;
+
 	__skb_queue_tail(&offload->skb_irq_queue, skb);
 
 	return 0;
+}
+
+int can_rx_offload_queue_tail(struct can_rx_offload *offload,
+			      struct sk_buff *skb)
+{
+	return __can_rx_offload_queue_tail(offload, skb, false);
 }
 EXPORT_SYMBOL_GPL(can_rx_offload_queue_tail);
 
@@ -295,7 +317,7 @@ can_rx_offload_get_echo_skb_queue_tail(struct can_rx_offload *offload,
 	if (!skb)
 		return 0;
 
-	err = can_rx_offload_queue_tail(offload, skb);
+	err = __can_rx_offload_queue_tail(offload, skb, true);
 	if (err) {
 		stats->rx_errors++;
 		stats->tx_fifo_errors++;
