@@ -46,6 +46,32 @@
 	status = "okay";
 };
 
+/*
+ * FDCAN1 is a Bosch M_TTCAN (M_CAN with time-triggered extension): use the
+ * experimental mttcan driver instead of the M_CAN driver.
+ *
+ * mram-params (message RAM of FDCAN1: 0x0000 - 0x13ff, element sizes as
+ * calculated by the mttcan driver):
+ *   SIDF  16 x  4 = 64     @ 0x0000
+ *   XIDF  16 x  8 = 128    @ 0x0040
+ *   RXF0  32 x 72 = 2304   @ 0x00c0
+ *   RXF1   0, RXB 0
+ *   TXE   16 x  8 = 128    @ 0x09c0
+ *   TXB   16 x 72 = 1152   @ 0x0a40
+ *   TMC   64 x  8 = 512    @ 0x0ec0 (trigger memory)
+ *   end                    @ 0x10c0
+ *
+ * tx-config: 16 element Tx FIFO for event-driven operation. For
+ * time-triggered operation (tt-param = <1 0>) dedicated Tx buffers are
+ * required instead: tx-config = <16 0 0 64>.
+ */
+&m_can1 {
+	compatible = "st,stm32mp15-mttcan";
+	mram-params = <0 16 16 32 0 0 16 16 64>;
+	tx-config = <0 16 0 64>;
+	rx-config = <64 64 64>;
+};
+
 &m_can2 {
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&m_can2_pins_b>;
