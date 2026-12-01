@@ -192,15 +192,6 @@ struct ttcanfd_frame {
 	u32 tstamp;
 };
 
-struct __attribute__((__packed__)) ivc_ttcanfd_frame {
-	u16 cmdid;
-	u16 ext_cmdid;
-	union {
-		struct ttcanfd_frame frame;
-		u32 data[19];
-	} payload;
-};
-
 struct ttcan_element_size {
 	u16 rx_fifo0;
 	u16 rx_fifo1;
@@ -286,12 +277,10 @@ struct ttcan_controller {
 	struct list_head rx_b;
 	struct list_head tx_evt;
 	void __iomem *base;	/* controller regs space should be remapped. */
-	void __iomem *xbase;    /* extra registers are mapped */
 	void __iomem *mram_vbase;
 	size_t mram_base;
 	u32    mram_size;
 	u8 tx_buf_dlc[32];
-	u32 id;
 	u32 proto_state;
 	u32 intr_enable_reg;
 	u32 intr_tt_enable_reg;
@@ -307,11 +296,6 @@ struct ttcan_controller {
 	int evt_mem;
 	u16 list_status;	/* bit 0: 1=Full; */
 	u16 resv0;
-};
-
-struct ttcan_ivc_msg {
-	int length;
-	void *data;
 };
 
 static inline u8 ttcan_dlc2len(u8 dlc)
@@ -374,20 +358,10 @@ static inline int data_in_element(
 		return 0;
 	}
 }
-static inline u32 ttcan_xread32(struct ttcan_controller *ttcan, int reg)
-{
-	return (u32) readl(ttcan->xbase + reg);
-}
 
 static inline u32 ttcan_read32(struct ttcan_controller *ttcan, int reg)
 {
 	return (u32) readl(ttcan->base + reg);
-}
-
-static inline void ttcan_xwrite32(struct ttcan_controller *ttcan,
-	int reg, u32 val)
-{
-	writel(val, ttcan->xbase + reg);
 }
 
 static inline void ttcan_write32(struct ttcan_controller *ttcan,
@@ -408,7 +382,6 @@ static inline int ttcan_protected(u32 cccr_reg)
 void ttcan_print_version(struct ttcan_controller *ttcan);
 int ttcan_write32_check(struct ttcan_controller *ttcan,
 			int offset, u32 val, u32 mask);
-void ttcan_set_ok(struct ttcan_controller *ttcan);
 int ttcan_set_init(struct ttcan_controller *ttcan);
 int ttcan_reset_init(struct ttcan_controller *ttcan);
 void ttcan_bus_off_seq(struct ttcan_controller *ttcan);
@@ -473,7 +446,6 @@ u32 ttcan_get_gfc(struct ttcan_controller *ttcan);
 int ttcan_set_xidam(struct ttcan_controller *ttcan, u32 regval);
 u32 ttcan_get_xidam(struct ttcan_controller *ttcan);
 
-void ttcan_set_timestamp_offset_sel(struct ttcan_controller *ttcan);
 void ttcan_set_time_stamp_conf(struct ttcan_controller *ttcan,
 				u16 timer_prescalar,
 				enum ttcan_timestamp_source time_type);

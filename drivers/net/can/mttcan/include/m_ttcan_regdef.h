@@ -855,22 +855,4 @@ struct mttcan_trig_mem_element {
 #define TX_BUF_DLC_SHIFT 16
 #define TX_BUF_DLC_MASK  (0xF << TX_BUF_DLC_SHIFT)
 
-/* Glue logic apperature */
-#define ADDR_M_TTCAN_IR          0x00
-#define ADDR_M_TTCAN_TTIR        0x04
-#define ADDR_M_TTCAN_TXBRP       0x08
-#define ADDR_M_TTCAN_FD_DATA     0x0C
-#define ADDR_M_TTCAN_STATUS_REG  0x10
-#define ADDR_M_TTCAN_CNTRL_REG   0x14
-#define ADDR_M_TTCAN_DMA_INTF0   0x18
-#define ADDR_M_TTCAN_CLK_STOP    0x1C
-#define ADDR_M_TTCAN_HSM_MASK0   0x20
-#define ADDR_M_TTCAN_HSM_MASK1   0x24
-#define ADDR_M_TTCAN_EXT_SYC_SLT 0x28
-#define ADDR_M_TTCAN_HSM_SW_OVRD 0x2C
-#define ADDR_M_TTCAN_TIME_STAMP  0x30
-
-#define M_TTCAN_CNTRL_REG_COK		(1<<3)
-#define M_TTCAN_TIME_STAMP_OFFSET_SEL	4
-
 #endif /* M_TTCAN_REGDEF_H_ */

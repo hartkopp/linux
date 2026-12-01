@@ -19,7 +19,6 @@
 #include <linux/if_arp.h>
 #include <linux/if_ether.h>
 #include <linux/io.h>
-#include <linux/gpio.h>
 #include <linux/platform_device.h>
 #include <linux/clk.h>
 #include <linux/reset.h>
@@ -31,10 +30,8 @@
 #include <linux/spinlock.h>
 #include <linux/clocksource.h>
 #include <linux/timecounter.h>
-#include <linux/mailbox_client.h>
 
 #include <asm/io.h>
-#include "m_ttcan_ivc.h"
 
 #define MTTCAN_RX_FIFO_INTR     (0xFF)
 #define MTTCAN_RX_HP_INTR       (0x1 << 8)
@@ -55,50 +52,20 @@
 #define MTTCAN_HWTS_ROLLOVER	250
 /* block period in ms */
 #define TX_BLOCK_PERIOD		200
-#define TSC_REF_CLK_RATE	31250000
-
-#define MTTCAN_TSC_SIZE		16U
-#define MTTCAN_TSC_MASK		0xFFFFULL
-#define TSC_REF_CLK_SHIFT	9U
-
-struct tegra_mttcan_soc_info {
-	bool enable_clocks;
-	bool set_can_core_clk;
-	unsigned long can_core_clk_rate;
-	unsigned long can_clk_rate;
-	bool use_external_timer;
-	bool control_reset;
-	bool shared_reset;	/* reset shared with other CAN controllers */
-	bool glue_regs;		/* Tegra glue register space (mem resource 1) */
-	bool set_clk_rate;	/* set CAN clock parent and rate (Tegra) */
-	const char *host_clk_name;
-	const char *can_clk_name;
-};
-
-struct can_gpio {
-	struct gpio_desc *gpio;
-	int active_low;
-};
 
 struct mttcan_priv {
 	struct can_priv can;
 	struct ttcan_controller *ttcan;
-	const struct tegra_mttcan_soc_info *sinfo;
 	struct delayed_work can_work;
 	struct delayed_work drv_restart_work;
 	struct napi_struct napi;
 	struct net_device *dev;
 	struct device *device;
-	struct clk *can_clk, *host_clk, *core_clk;
-	struct can_gpio gpio_can_en;
-	struct can_gpio gpio_can_stb;
+	struct clk *can_clk, *host_clk;
 	struct timer_list timer;
 	struct cyclecounter cc;
 	struct timecounter tc;
 	struct hwtstamp_config hwtstamp_config;
-	struct mbox_client cl;
-	struct completion xfer_completion;
-	struct mbox_chan *mbox;
 	raw_spinlock_t tc_lock; /* lock to protect timecounter infra */
 	spinlock_t tslock; /* lock to protect ioctl */
 	spinlock_t tx_lock; /* lock to protect transmit path */
@@ -113,7 +80,6 @@ struct mttcan_priv {
 	u32 irq_ttflags;
 	u32 irqstatus;
 	u32 tt_irqstatus;
-	u32 instance;
 	int tt_intrs;
 	int tt_param[2];
 	u32 mram_param[MTT_CAN_MAX_MRAM_ELEMS];
@@ -121,7 +87,6 @@ struct mttcan_priv {
 	u32 rx_conf[MTT_MAX_RX_CONF]; /*<rxb_dsize, rxq0_dsize, rxq1_dsize>*/
 	bool poll;
 	bool hwts_rx_en;
-	u32 resp;
 };
 
 int mttcan_create_sys_files(struct device *dev);
