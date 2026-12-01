@@ -48,6 +48,10 @@ inline void ttcan_set_ok(struct ttcan_controller *ttcan)
 {
 	u32 val;
 
+	/* no glue registers (e.g. STM32MP15) */
+	if (!ttcan->xbase)
+		return;
+
 	val = ttcan_xread32(ttcan, ADDR_M_TTCAN_CNTRL_REG);
 	val |= M_TTCAN_CNTRL_REG_COK;
 	ttcan_xwrite32(ttcan, ADDR_M_TTCAN_CNTRL_REG, val);
@@ -918,6 +922,9 @@ void ttcan_set_xtd_id_filter_addr(struct ttcan_controller *ttcan)
 inline void ttcan_set_timestamp_offset_sel(struct ttcan_controller *ttcan)
 {
 	u32 val;
+
+	if (!ttcan->xbase)
+		return;
 
 	val = ttcan_xread32(ttcan, ADDR_M_TTCAN_TIME_STAMP);
 	val |= M_TTCAN_TIME_STAMP_OFFSET_SEL;

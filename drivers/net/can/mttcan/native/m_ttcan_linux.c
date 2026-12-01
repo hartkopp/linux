@@ -202,6 +202,10 @@ static const struct tegra_mttcan_soc_info t186_mttcan_sinfo = {
 	.can_clk_rate = 40000000,
 	.use_external_timer = false,
 	.control_reset = true,
+	.glue_regs = true,
+	.set_clk_rate = true,
+	.host_clk_name = "can_host",
+	.can_clk_name = "can",
 };
 
 static const struct tegra_mttcan_soc_info t194_mttcan_sinfo = {
@@ -211,6 +215,10 @@ static const struct tegra_mttcan_soc_info t194_mttcan_sinfo = {
 	.can_clk_rate = 200000000,
 	.use_external_timer = true,
 	.control_reset = true,
+	.glue_regs = true,
+	.set_clk_rate = true,
+	.host_clk_name = "can_host",
+	.can_clk_name = "can",
 };
 
 static const struct tegra_mttcan_soc_info t264_mttcan_sinfo = {
@@ -220,12 +228,27 @@ static const struct tegra_mttcan_soc_info t264_mttcan_sinfo = {
 	.can_clk_rate = 40000000,
 	.use_external_timer = false,
 	.control_reset = false,
+	.glue_regs = true,
+};
+
+/* STM32MP15 FDCAN1: M_TTCAN, message RAM shared with FDCAN2 (M_CAN) */
+static const struct tegra_mttcan_soc_info stm32mp15_mttcan_sinfo = {
+	.enable_clocks = true,
+	.set_can_core_clk = false,
+	.use_external_timer = false,
+	.control_reset = true,
+	.shared_reset = true,
+	.glue_regs = false,
+	.set_clk_rate = false,
+	.host_clk_name = "hclk",
+	.can_clk_name = "cclk",
 };
 
 static const struct of_device_id mttcan_of_table[] = {
 	{ .compatible = "nvidia,tegra186-mttcan", .data = &t186_mttcan_sinfo},
 	{ .compatible = "nvidia,tegra194-mttcan", .data = &t194_mttcan_sinfo},
 	{ .compatible = "nvidia,tegra264-mttcan", .data = &t264_mttcan_sinfo},
+	{ .compatible = "st,stm32mp15-mttcan", .data = &stm32mp15_mttcan_sinfo},
 	{},
 };
 
@@ -1604,11 +1627,31 @@ static int set_can_clk_src_and_rate(struct mttcan_priv *priv)
 		return 0;
 	}
 
-	host_clk = devm_clk_get(priv->device, "can_host");
-	can_clk = devm_clk_get(priv->device, "can");
-	if (IS_ERR(host_clk) || IS_ERR(can_clk)) {
-		dev_err(priv->device, "no CAN clock defined\n");
-		return -ENODEV;
+	host_clk = devm_clk_get(priv->device, priv->sinfo->host_clk_name);
+	if (IS_ERR(host_clk))
+		return dev_err_probe(priv->device, PTR_ERR(host_clk),
+				     "no %s clock defined\n",
+				     priv->sinfo->host_clk_name);
+
+	can_clk = devm_clk_get(priv->device, priv->sinfo->can_clk_name);
+	if (IS_ERR(can_clk))
+		return dev_err_probe(priv->device, PTR_ERR(can_clk),
+				     "no %s clock defined\n",
+				     priv->sinfo->can_clk_name);
+
+	if (!priv->sinfo->set_clk_rate) {
+		/* clock parents and rates are set up by the device tree
+		 * (e.g. assigned-clocks) - use the clocks as they are
+		 */
+		priv->can_clk = can_clk;
+		priv->host_clk = host_clk;
+		priv->can.clock.freq = clk_get_rate(can_clk);
+		if (!priv->can.clock.freq) {
+			dev_err(priv->device, "%s clock rate is 0\n",
+				priv->sinfo->can_clk_name);
+			return -EINVAL;
+		}
+		return 0;
 	}
 
 	if (priv->sinfo->set_can_core_clk) {
@@ -1688,6 +1731,19 @@ static int mttcan_controller_reset(struct mttcan_priv *priv)
 	if (!priv->sinfo->control_reset)
 		goto exit;
 
+	if (priv->sinfo->shared_reset) {
+		/* The reset line is shared with other CAN controllers (e.g.
+		 * the M_CAN FDCAN2 of the STM32MP15): do not trigger a reset,
+		 * just keep the reset deasserted while the driver is bound.
+		 */
+		rstc = devm_reset_control_get_optional_shared_deasserted(priv->device,
+									 NULL);
+		if (IS_ERR(rstc))
+			ret = dev_err_probe(priv->device, PTR_ERR(rstc),
+					    "failed to get shared reset\n");
+		goto exit;
+	}
+
 	rstc = devm_reset_control_get(priv->device, "can");
 	if (IS_ERR(rstc)) {
 		dev_err(priv->device, "Missing controller reset\n");
@@ -1746,14 +1802,24 @@ static int mttcan_probe(struct platform_device *pdev)
 	priv->sinfo = sinfo;
 	priv->device = &pdev->dev;
 
-	/* mem0 Controller Register Space
-	 * mem1 Controller Extra Registers Space
-	 * mem2 Controller Messege RAM Space
-	 */
-	ctrl_res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	ext_res  = platform_get_resource(pdev, IORESOURCE_MEM, 1);
-	mesg_ram = platform_get_resource(pdev, IORESOURCE_MEM, 2);
-	if (!ctrl_res || !ext_res || !mesg_ram) {
+	if (sinfo->glue_regs) {
+		/* Tegra:
+		 * mem0 Controller Register Space
+		 * mem1 Controller Extra Registers Space
+		 * mem2 Controller Messege RAM Space
+		 */
+		ctrl_res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+		ext_res  = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+		mesg_ram = platform_get_resource(pdev, IORESOURCE_MEM, 2);
+	} else {
+		/* same resource names as the M_CAN driver */
+		ctrl_res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+							"m_can");
+		ext_res = NULL;
+		mesg_ram = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+							"message_ram");
+	}
+	if (!ctrl_res || (sinfo->glue_regs && !ext_res) || !mesg_ram) {
 		ret = -ENODEV;
 		dev_err(&pdev->dev, "Resource allocation failed\n");
 		goto exit_free_can;
@@ -1766,8 +1832,16 @@ static int mttcan_probe(struct platform_device *pdev)
 	}
 
 	regs = devm_ioremap_resource(&pdev->dev, ctrl_res);
-	xregs = devm_ioremap_resource(&pdev->dev, ext_res);
-	mram_addr = devm_ioremap_resource(&pdev->dev, mesg_ram);
+	if (ext_res)
+		xregs = devm_ioremap_resource(&pdev->dev, ext_res);
+
+	/* The message RAM may be shared with other CAN controllers (e.g.
+	 * on the STM32MP15): map it without requesting the region.
+	 */
+	mram_addr = devm_ioremap(&pdev->dev, mesg_ram->start,
+				 resource_size(mesg_ram));
+	if (!mram_addr)
+		mram_addr = IOMEM_ERR_PTR(-ENOMEM);
 
 	if (IS_ERR(mram_addr) || IS_ERR(xregs) || IS_ERR(regs)) {
 		dev_err(&pdev->dev, "failed to map can port\n");

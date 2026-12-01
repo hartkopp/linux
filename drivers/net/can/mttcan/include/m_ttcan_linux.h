@@ -68,6 +68,11 @@ struct tegra_mttcan_soc_info {
 	unsigned long can_clk_rate;
 	bool use_external_timer;
 	bool control_reset;
+	bool shared_reset;	/* reset shared with other CAN controllers */
+	bool glue_regs;		/* Tegra glue register space (mem resource 1) */
+	bool set_clk_rate;	/* set CAN clock parent and rate (Tegra) */
+	const char *host_clk_name;
+	const char *can_clk_name;
 };
 
 struct can_gpio {
