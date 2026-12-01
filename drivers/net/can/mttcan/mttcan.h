@@ -14,6 +14,7 @@
 #include <linux/kernel.h>
 #include <linux/netdevice.h>
 #include <linux/can/dev.h>
+#include <linux/can/rx-offload.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/interrupt.h>
@@ -35,9 +36,6 @@
 
 #include <asm/io.h>
 
-#define MTTCAN_RX_FIFO_INTR     (0xFF)
-#define MTTCAN_RX_HP_INTR       (0x1 << 8)
-#define MTTCAN_TX_EV_FIFO_INTR  (0xF << 12)
 
 #define MTTCAN_ERR_INTR       (0x1FF9 << 17)
 #define MTTCAN_BUS_OFF        (1 << 25)
@@ -50,7 +48,6 @@
 #define MTT_MAX_TX_CONF		4
 #define MTT_MAX_RX_CONF		3
 
-#define MTTCAN_POLL_TIME	50
 #define MTTCAN_HWTS_ROLLOVER	250
 /* block period in ms */
 #define TX_BLOCK_PERIOD		200
@@ -58,9 +55,8 @@
 struct mttcan_priv {
 	struct can_priv can;
 	struct ttcan_controller *ttcan;
-	struct delayed_work can_work;
 	struct delayed_work drv_restart_work;
-	struct napi_struct napi;
+	struct can_rx_offload offload;
 	struct net_device *dev;
 	struct device *device;
 	struct clk *can_clk, *host_clk;
@@ -80,14 +76,11 @@ struct mttcan_priv {
 	u32 xidam_reg;
 	u32 irq_flags;
 	u32 irq_ttflags;
-	u32 irqstatus;
-	u32 tt_irqstatus;
 	int tt_intrs;
 	int tt_param[2];
 	u32 mram_param[MTT_CAN_MAX_MRAM_ELEMS];
 	u32 tx_conf[MTT_MAX_TX_CONF]; /*<txb, txq, txq_mode, txb_dsize>*/
 	u32 rx_conf[MTT_MAX_RX_CONF]; /*<rxb_dsize, rxq0_dsize, rxq1_dsize>*/
-	bool poll;
 	bool hwts_rx_en;
 };
 
@@ -213,13 +206,6 @@ enum ttcan_timestamp_source {
 	TS_DISABLE2 = 3
 };
 
-enum ttcan_rx_type {
-	BUFFER = 1,
-	FIFO_0 = 2,
-	FIFO_1 = 4,
-	TX_EVT = 8
-};
-
 
 enum ttcan_mram_item {
 	MRAM_SIDF = 0,
@@ -329,24 +315,11 @@ struct ttcan_rxbuff_config {
 	u32 rxq0_dsize;
 	u32 rxq1_dsize;
 	u32 rxb_dsize;
-	u64 rxq0_bmsk;
-	u64 rxq1_bmsk;
-	u64 rxb_bmsk;
 };
 
 struct ttcan_filter_config {
 	u32 std_fltr_size;
 	u32 xtd_fltr_size;
-};
-
-struct ttcan_rx_msg_list {
-	struct ttcanfd_frame msg;
-	struct list_head recv_list;
-};
-
-struct ttcan_txevt_msg_list {
-	struct mttcan_tx_evt_element txevt;
-	struct list_head txevt_list;
 };
 
 struct ttcan_controller {
@@ -357,10 +330,6 @@ struct ttcan_controller {
 	struct ttcan_rxbuff_config rx_config;
 	struct ttcan_filter_config fltr_config;
 	struct ttcan_mram_elem mram_cfg[MRAM_ELEMS];
-	struct list_head rx_q0;
-	struct list_head rx_q1;
-	struct list_head rx_b;
-	struct list_head tx_evt;
 	void __iomem *base;	/* controller regs space should be remapped. */
 	void __iomem *mram_vbase;
 	size_t mram_base;
@@ -375,12 +344,6 @@ struct ttcan_controller {
 	u32 tdc_offset;
 	unsigned long tx_object;
 	unsigned long tx_obj_cancelled;
-	int rxq0_mem;
-	int rxq1_mem;
-	int rxb_mem;
-	int evt_mem;
-	u16 list_status;	/* bit 0: 1=Full; */
-	u16 resv0;
 };
 
 static inline u8 ttcan_dlc2len(u8 dlc)
@@ -485,14 +448,6 @@ int ttcan_write_tx_msg_ram(struct ttcan_controller *ttcan,
 			   struct ttcanfd_frame *ttcanfd,
 			   u8 index);
 
-unsigned int ttcan_read_txevt_fifo(struct ttcan_controller *ttcan);
-
-unsigned int ttcan_read_rx_fifo0(struct ttcan_controller *ttcan);
-unsigned int ttcan_read_rx_fifo1(struct ttcan_controller *ttcan);
-unsigned int ttcan_read_rx_fifo(struct ttcan_controller *ttcan);
-unsigned int ttcan_read_hp_mesgs(struct ttcan_controller *ttcan,
-					struct ttcanfd_frame *ttcanfd);
-
 void ttcan_set_rx_buffers_elements(struct ttcan_controller *ttcan);
 
 int ttcan_set_tx_buffer_addr(struct ttcan_controller *ttcan);
@@ -548,7 +503,6 @@ u32 ttcan_read_tx_complete_reg(struct ttcan_controller *ttcan);
 void ttcan_set_tx_cancel_request(struct ttcan_controller *ttcan, u32 txbcr);
 u32 ttcan_read_tx_cancelled_reg(struct ttcan_controller *ttcan);
 u32 ttcan_read_psr(struct ttcan_controller *ttcan);
-int ttcan_read_rx_buffer(struct ttcan_controller *ttcan);
 int ttcan_set_bitrate(struct mttcan_priv *priv);
 int ttcan_tx_req_pending(struct ttcan_controller *ttcan);
 int ttcan_tx_buff_req_pending(struct ttcan_controller *ttcan, u8 index);
@@ -605,13 +559,5 @@ int ttcan_set_tur_config(struct ttcan_controller *ttcan, u16 denominator,
 
 void ttcan_prog_trigger_mem(struct ttcan_controller *ttcan, void *tmc_shadow);
 
-/* list APIs */
-int add_msg_controller_list(struct ttcan_controller *ttcan,
-	struct ttcanfd_frame *ttcanfd, struct list_head *rx_q,
-	enum ttcan_rx_type rxtype);
-
-int add_event_controller_list(struct ttcan_controller *ttcan,
-				struct mttcan_tx_evt_element *txevt,
-				struct list_head *evt_q);
 u64 ttcan_read_ts_cntr(struct cyclecounter *ccnt);
 #endif

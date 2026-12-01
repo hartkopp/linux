@@ -15,10 +15,12 @@ static int mttcan_hw_init(struct mttcan_priv *priv)
 	u32 ie = 0, ttie = 0;
 	struct ttcan_controller *ttcan = priv->ttcan;
 
-	if (!priv->poll) {
-		ie = 0x3BBEF7FF;
-		ttie = 0x50C03;
-	}
+	/* High priority messages are read from the Rx FIFOs like all other
+	 * messages, the Tx completion is handled via the Tx event FIFO
+	 * (or Tx complete if no Tx event FIFO is configured).
+	 */
+	ie = 0x3BBEF7FF & ~MTT_IR_HPM_MASK;
+	ttie = 0x50C03;
 	err = ttcan_controller_init(ttcan, ie, ttie);
 	if (err)
 		return err;
@@ -195,19 +197,33 @@ static inline void mttcan_pm_runtime_put_sync(const struct mttcan_priv *priv)
 		pm_runtime_put_sync(priv->device);
 }
 
-static void mttcan_handle_lost_frame(struct net_device *dev, int fifo_num)
+static u32 mttcan_get_timestamp(struct mttcan_priv *priv)
+{
+	return ttcan_read32(priv->ttcan, ADR_MTTCAN_TSCV) & GENMASK(15, 0);
+}
+
+/* Queue a received skb (frame or error frame) into the rx-offload queue,
+ * sorted by the 16 bit hardware timestamp. The timestamp is shifted to the
+ * upper 16 bits to keep the u32 comparison of rx-offload steady around the
+ * overflow of the 16 bit timestamp counter.
+ */
+static void mttcan_queue_skb(struct mttcan_priv *priv, struct sk_buff *skb,
+			     u32 timestamp)
+{
+	if (can_rx_offload_queue_timestamp(&priv->offload, skb,
+					   timestamp << 16))
+		priv->dev->stats.rx_fifo_errors++;
+}
+
+static void mttcan_handle_lost_frame(struct net_device *dev)
 {
 	struct mttcan_priv *priv = netdev_priv(dev);
 	struct net_device_stats *stats = &dev->stats;
-	u32 ack_ir;
 	struct sk_buff *skb;
 	struct can_frame *frame;
 
-	if (fifo_num)
-		ack_ir = MTT_IR_RF1L_MASK;
-	else
-		ack_ir = MTT_IR_RF0L_MASK;
-	ttcan_ir_write(priv->ttcan, ack_ir);
+	stats->rx_errors++;
+	stats->rx_over_errors++;
 
 	skb = alloc_can_err_skb(dev, &frame);
 	if (unlikely(!skb))
@@ -215,9 +231,7 @@ static void mttcan_handle_lost_frame(struct net_device *dev, int fifo_num)
 
 	frame->can_id |= CAN_ERR_CRTL;
 	frame->data[1] = CAN_ERR_CRTL_RX_OVERFLOW;
-	stats->rx_errors++;
-	stats->rx_over_errors++;
-	netif_receive_skb(skb);
+	mttcan_queue_skb(priv, skb, mttcan_get_timestamp(priv));
 }
 
 static void mttcan_rx_hwtstamp(struct mttcan_priv *priv,
@@ -235,124 +249,87 @@ static void mttcan_rx_hwtstamp(struct mttcan_priv *priv,
 	hwtstamps->hwtstamp = ns_to_ktime(ns);
 }
 
-static int mttcan_hpm_do_receive(struct net_device *dev,
-				 struct ttcanfd_frame *msg)
+/* read one message from the message RAM and queue it into rx-offload */
+static void mttcan_read_frame(struct mttcan_priv *priv, u32 read_addr)
 {
-	struct mttcan_priv *priv = netdev_priv(dev);
+	struct net_device *dev = priv->dev;
 	struct net_device_stats *stats = &dev->stats;
+	struct ttcanfd_frame msg = {};
+	struct canfd_frame *cf;
 	struct sk_buff *skb;
-	struct canfd_frame *fd_frame;
-	struct can_frame *frame;
 
-	if (msg->flags & CAN_FD_FLAG) {
-		skb = alloc_canfd_skb(dev, &fd_frame);
-		if (!skb) {
-			stats->rx_dropped++;
-			return 0;
-		}
-		memcpy(fd_frame, msg, sizeof(struct canfd_frame));
-		stats->rx_bytes += fd_frame->len;
-	} else {
-		skb = alloc_can_skb(dev, &frame);
-		if (!skb) {
-			stats->rx_dropped++;
-			return 0;
-		}
-		frame->can_id =  msg->can_id;
-		frame->can_dlc = msg->d_len;
-		memcpy(frame->data, &msg->data, frame->can_dlc);
-		stats->rx_bytes += frame->can_dlc;
+	ttcan_read_rx_msg_ram(priv->ttcan, read_addr, &msg);
+
+	if (msg.flags & CAN_FD_FLAG)
+		skb = alloc_canfd_skb(dev, &cf);
+	else
+		skb = alloc_can_skb(dev, (struct can_frame **)&cf);
+	if (!skb) {
+		stats->rx_dropped++;
+		return;
 	}
 
-	if (priv->hwts_rx_en)
-		mttcan_rx_hwtstamp(priv, skb, msg);
+	cf->can_id = msg.can_id;
+	if (msg.flags & CAN_FD_FLAG) {
+		cf->len = msg.d_len;
+		cf->flags |= msg.flags & (CANFD_BRS | CANFD_ESI);
+	} else {
+		cf->len = min_t(u8, msg.d_len, CAN_MAX_DLEN);
+	}
 
-	netif_receive_skb(skb);
+	if (!(cf->can_id & CAN_RTR_FLAG)) {
+		memcpy(cf->data, msg.data, cf->len);
+		stats->rx_bytes += cf->len;
+	}
 	stats->rx_packets++;
 
-	return 1;
+	if (priv->hwts_rx_en)
+		mttcan_rx_hwtstamp(priv, skb, &msg);
+
+	mttcan_queue_skb(priv, skb, msg.tstamp);
 }
 
-static int mttcan_read_rcv_list(struct net_device *dev,
-				struct list_head *rcv,
-				enum ttcan_rx_type rx_type,
-				int rec_msgs, int quota)
+static void mttcan_rx_fifo(struct mttcan_priv *priv, unsigned int fifo)
 {
-	unsigned int pushed;
-	unsigned long flags;
-	struct mttcan_priv *priv = netdev_priv(dev);
-	struct ttcan_rx_msg_list *rx;
-	struct net_device_stats *stats = &dev->stats;
-	struct list_head *cur, *next, rx_q;
+	struct ttcan_controller *ttcan = priv->ttcan;
+	u32 status_reg = fifo ? ADR_MTTCAN_RXF1S : ADR_MTTCAN_RXF0S;
+	u32 ack_reg = fifo ? ADR_MTTCAN_RXF1A : ADR_MTTCAN_RXF0A;
+	u32 fill_mask = fifo ? MTT_RXF1S_F1FL_MASK : MTT_RXF0S_F0FL_MASK;
+	u32 gi_mask = fifo ? MTT_RXF1S_F1GI_MASK : MTT_RXF0S_F0GI_MASK;
+	u32 gi_shift = fifo ? MTT_RXF1S_F1GI_SHIFT : MTT_RXF0S_F0GI_SHIFT;
+	u32 off = ttcan->mram_cfg[fifo ? MRAM_RXF1 : MRAM_RXF0].off;
+	u32 esize = fifo ? ttcan->e_size.rx_fifo1 : ttcan->e_size.rx_fifo0;
+	unsigned int budget = ttcan->mram_cfg[fifo ? MRAM_RXF1 : MRAM_RXF0].num;
+	u32 rxfs, get_idx;
 
-	if (list_empty(rcv))
-		return 0;
-
-	INIT_LIST_HEAD(&rx_q);
-
-	spin_lock_irqsave(&priv->ttcan->lock, flags);
-	switch (rx_type) {
-	case BUFFER:
-		priv->ttcan->rxb_mem = 0;
-		priv->ttcan->list_status &= ~(BUFFER & 0xFF);
-		break;
-	case FIFO_0:
-		priv->ttcan->rxq0_mem = 0;
-		priv->ttcan->list_status &= ~(FIFO_0 & 0xFF);
-		break;
-	case FIFO_1:
-		priv->ttcan->rxq1_mem = 0;
-		priv->ttcan->list_status &= ~(FIFO_1 & 0xFF);
-	default:
-		break;
+	rxfs = ttcan_read32(ttcan, status_reg);
+	while ((rxfs & fill_mask) && budget--) {
+		get_idx = (rxfs & gi_mask) >> gi_shift;
+		mttcan_read_frame(priv, off + get_idx * esize);
+		ttcan_write32(ttcan, ack_reg, get_idx);
+		rxfs = ttcan_read32(ttcan, status_reg);
 	}
-	list_splice_init(rcv, &rx_q);
-	spin_unlock_irqrestore(&priv->ttcan->lock, flags);
+}
 
-	pushed = rec_msgs;
-	list_for_each_safe(cur, next, &rx_q) {
-		struct sk_buff *skb;
-		struct canfd_frame *fd_frame;
-		struct can_frame *frame;
-		if (!quota--)
-			break;
-		list_del_init(cur);
+static void mttcan_rx_buffers(struct mttcan_priv *priv)
+{
+	struct ttcan_controller *ttcan = priv->ttcan;
+	u32 off = ttcan->mram_cfg[MRAM_RXB].off;
+	u32 esize = ttcan->e_size.rx_buffer;
+	u32 ndat, idx;
+	int i;
 
-		rx = list_entry(cur, struct ttcan_rx_msg_list, recv_list);
-		if (rx->msg.flags & CAN_FD_FLAG) {
-			skb = alloc_canfd_skb(dev, &fd_frame);
-			if (!skb) {
-				stats->rx_dropped += pushed;
-				return 0;
-			}
-			memcpy(fd_frame, &rx->msg, sizeof(struct canfd_frame));
-			stats->rx_bytes += fd_frame->len;
-		} else {
-			skb = alloc_can_skb(dev, &frame);
-			if (!skb) {
-				stats->rx_dropped += pushed;
-				return 0;
-			}
-			frame->can_id =  rx->msg.can_id;
-			if (rx->msg.d_len > CAN_MAX_DLEN) {
-				netdev_warn(dev, "invalid datalen %d\n",
-					    rx->msg.d_len);
-				frame->can_dlc = CAN_MAX_DLEN;
-			} else {
-				frame->can_dlc = rx->msg.d_len;
-			}
-			memcpy(frame->data, &rx->msg.data, frame->can_dlc);
-			stats->rx_bytes += frame->can_dlc;
+	for (i = 0; i < 2; i++) {
+		u32 reg = i ? ADR_MTTCAN_NDAT2 : ADR_MTTCAN_NDAT1;
+
+		ndat = ttcan_read32(ttcan, reg);
+		while (ndat) {
+			idx = __ffs(ndat);
+			mttcan_read_frame(priv, off + (i * 32 + idx) * esize);
+			ttcan_write32(ttcan, reg, BIT(idx));
+			ndat &= ~BIT(idx);
 		}
-
-		if (priv->hwts_rx_en)
-			mttcan_rx_hwtstamp(priv, skb, &rx->msg);
-		kfree(rx);
-		netif_receive_skb(skb);
-		stats->rx_packets++;
-		pushed--;
 	}
-	return rec_msgs - pushed;
 }
 
 static int mttcan_state_change(struct net_device *dev,
@@ -360,7 +337,6 @@ static int mttcan_state_change(struct net_device *dev,
 {
 	u32 ecr;
 	struct mttcan_priv *priv = netdev_priv(dev);
-	struct net_device_stats *stats = &dev->stats;
 	struct can_frame *cf;
 	struct sk_buff *skb;
 	struct can_berr_counter bec;
@@ -421,9 +397,7 @@ static int mttcan_state_change(struct net_device *dev,
 	default:
 		break;
 	}
-	netif_receive_skb(skb);
-	stats->rx_packets++;
-	stats->rx_bytes += cf->can_dlc;
+	mttcan_queue_skb(priv, skb, mttcan_get_timestamp(priv));
 
 	return 1;
 }
@@ -481,58 +455,57 @@ static int mttcan_handle_bus_err(struct net_device *dev,
 		break;
 	}
 
-	netif_receive_skb(skb);
-	stats->rx_packets++;
-	stats->rx_bytes += cf->can_dlc;
+	mttcan_queue_skb(priv, skb, mttcan_get_timestamp(priv));
 	return 1;
 }
 
+/* Tx completion via the Tx event FIFO: the message marker (MM) of the event
+ * is the Tx buffer/FIFO index, the Tx timestamp is used to sort the echo skb
+ * into the rx-offload queue in the right order with the received frames.
+ */
 static void mttcan_tx_event(struct net_device *dev)
 {
 	struct mttcan_priv *priv = netdev_priv(dev);
-	struct ttcan_txevt_msg_list *evt;
-	struct list_head *cur, *next, evt_q;
+	struct ttcan_controller *ttcan = priv->ttcan;
+	struct net_device_stats *stats = &dev->stats;
 	struct mttcan_tx_evt_element txevt;
-	u32 xtd, id;
-	unsigned long flags;
+	unsigned int budget = ttcan->tx_config.evt_q_num;
+	u32 txefs, get_idx, msg_no, timestamp;
 
-	INIT_LIST_HEAD(&evt_q);
+	spin_lock(&priv->tx_lock);
 
-	spin_lock_irqsave(&priv->ttcan->lock, flags);
+	txefs = ttcan_read32(ttcan, ADR_MTTCAN_TXEFS);
+	while ((txefs & MTT_TXEFS_EFFL_MASK) && budget--) {
+		get_idx = (txefs & MTT_TXEFS_EFGI_MASK) >> MTT_TXEFS_EFGI_SHIFT;
+		ttcan_read_txevt_ram(ttcan, ttcan->mram_cfg[MRAM_TXE].off +
+				     get_idx * TX_EVENT_FIFO_ELEM_SIZE, &txevt);
+		ttcan_write32(ttcan, ADR_MTTCAN_TXEFA, get_idx);
 
-	if (list_empty(&priv->ttcan->tx_evt)) {
-		spin_unlock_irqrestore(&priv->ttcan->lock, flags);
-		return;
+		msg_no = (txevt.f1 & MTT_TXEVT_ELE_F1_MM_MASK) >>
+			MTT_TXEVT_ELE_F1_MM_SHIFT;
+		timestamp = (txevt.f1 & MTT_TXEVT_ELE_F1_TXTS_MASK) >>
+			MTT_TXEVT_ELE_F1_TXTS_SHIFT;
+
+		if (msg_no < MTT_CAN_TX_OBJ_NUM &&
+		    test_and_clear_bit(msg_no, &ttcan->tx_object)) {
+			stats->tx_bytes +=
+				can_rx_offload_get_echo_skb_queue_timestamp(&priv->offload,
+									    msg_no,
+									    timestamp << 16,
+									    NULL);
+			stats->tx_packets++;
+		}
+
+		txefs = ttcan_read32(ttcan, ADR_MTTCAN_TXEFS);
 	}
 
-	priv->ttcan->evt_mem = 0;
-	priv->ttcan->list_status &= ~(TX_EVT & 0xFF);
-	list_splice_init(&priv->ttcan->tx_evt, &evt_q);
-	spin_unlock_irqrestore(&priv->ttcan->lock, flags);
+	if (netif_queue_stopped(dev))
+		netif_wake_queue(dev);
 
-	list_for_each_safe(cur, next, &evt_q) {
-		list_del_init(cur);
-
-		evt = list_entry(cur, struct ttcan_txevt_msg_list, txevt_list);
-		memcpy(&txevt, &evt->txevt,
-			sizeof(struct mttcan_tx_evt_element));
-		kfree(evt);
-		xtd = (txevt.f0 & MTT_TXEVT_ELE_F0_XTD_MASK) >>
-			MTT_TXEVT_ELE_F0_XTD_SHIFT;
-		id = (txevt.f0 & MTT_TXEVT_ELE_F0_ID_MASK) >>
-			MTT_TXEVT_ELE_F0_ID_SHIFT;
-
-		pr_debug("%s:(index %u) ID %x(%s %s %s) Evt_Type %02d\n",
-			 __func__, (txevt.f1 & MTT_TXEVT_ELE_F1_MM_MASK) >>
-			MTT_TXEVT_ELE_F1_MM_SHIFT,
-			xtd ? id : id >> 18, xtd ? "XTD" : "STD",
-			txevt.f1 & MTT_TXEVT_ELE_F1_FDF_MASK ? "FD" : "NON-FD",
-			txevt.f1 & MTT_TXEVT_ELE_F1_BRS_MASK ? "BRS" : "NOBRS",
-			(txevt.f1 & MTT_TXEVT_ELE_F1_ET_MASK)
-			>> MTT_TXEVT_ELE_F1_ET_SHIFT);
-	}
+	spin_unlock(&priv->tx_lock);
 }
 
+/* Tx completion via TXBTO, used when no Tx event FIFO is configured */
 static void mttcan_tx_complete(struct net_device *dev)
 {
 	struct mttcan_priv *priv = netdev_priv(dev);
@@ -548,11 +521,15 @@ static void mttcan_tx_complete(struct net_device *dev)
 	completed_tx &= ttcan->tx_object;
 
 	while (completed_tx) {
-		msg_no = ffs(completed_tx) - 1;
+		msg_no = __ffs(completed_tx);
 		clear_bit(msg_no, &ttcan->tx_object);
 		stats->tx_packets++;
-		stats->tx_bytes += can_get_echo_skb(dev, msg_no, NULL);
-		completed_tx &= ~(1U << msg_no);
+		stats->tx_bytes +=
+			can_rx_offload_get_echo_skb_queue_timestamp(&priv->offload,
+								    msg_no,
+								    mttcan_get_timestamp(priv) << 16,
+								    NULL);
+		completed_tx &= ~BIT(msg_no);
 	}
 
 	if (netif_queue_stopped(dev))
@@ -593,288 +570,6 @@ static void mttcan_tx_cancelled(struct net_device *dev)
 		}
 	}
 	spin_unlock(&priv->tx_lock);
-}
-
-static int mttcan_poll_ir(struct napi_struct *napi, int quota)
-{
-	int work_done = 0;
-	int rec_msgs = 0;
-	struct net_device *dev = napi->dev;
-	struct mttcan_priv *priv = netdev_priv(dev);
-	u32 ir, ack, ttir, ttack, psr;
-
-	ir = priv->irqstatus;
-	ttir = priv->tt_irqstatus;
-
-	netdev_dbg(dev, "IR %x\n", ir);
-	if (!ir && !ttir)
-		goto end;
-
-	if (ir) {
-		if (ir & MTTCAN_ERR_INTR) {
-			psr = priv->ttcan->proto_state;
-			ack = ir & MTTCAN_ERR_INTR;
-			ttcan_ir_write(priv->ttcan, ack);
-			if ((ir & MTT_IR_EW_MASK) && (psr & MTT_PSR_EW_MASK)) {
-				work_done += mttcan_state_change(dev,
-					CAN_STATE_ERROR_WARNING);
-				netdev_warn(dev,
-					    "entered error warning state\n");
-			}
-			if ((ir & MTT_IR_EP_MASK) && (psr & MTT_PSR_EP_MASK)) {
-				work_done += mttcan_state_change(dev,
-					CAN_STATE_ERROR_PASSIVE);
-				netdev_err(dev,
-					    "entered error passive state\n");
-			}
-			if ((ir & MTT_IR_BO_MASK) && (psr & MTT_PSR_BO_MASK)) {
-				work_done +=
-				    mttcan_state_change(dev, CAN_STATE_BUS_OFF);
-				netdev_err(dev, "entered bus off state\n");
-			}
-			if (((ir & MTT_IR_EP_MASK) && !(psr & MTT_PSR_EP_MASK))
-				|| ((ir & MTT_IR_EW_MASK) &&
-				!(psr & MTT_PSR_EW_MASK))) {
-				if (ir & MTT_IR_EP_MASK) {
-					netdev_dbg(dev,
-						"left error passive state\n");
-					priv->can.state =
-						CAN_STATE_ERROR_WARNING;
-				} else {
-					netdev_dbg(dev,
-						"left error warning state\n");
-					priv->can.state =
-						CAN_STATE_ERROR_ACTIVE;
-				}
-			}
-
-			/* Handle Bus error change */
-			if (priv->can.ctrlmode & CAN_CTRLMODE_BERR_REPORTING) {
-				if ((ir & MTT_IR_PED_MASK) ||
-					(ir & MTT_IR_PEA_MASK)) {
-					enum ttcan_lec_type lec;
-
-					if (ir & MTT_IR_PEA_MASK)
-						lec = (psr & MTT_PSR_LEC_MASK)
-							>> MTT_PSR_LEC_SHIFT;
-					else
-						lec = (psr & MTT_PSR_DLEC_MASK)
-							>> MTT_PSR_DLEC_SHIFT;
-					work_done +=
-					    mttcan_handle_bus_err(dev, lec);
-
-					if (printk_ratelimit())
-						netdev_err(dev,
-							"IR %#x PSR %#x\n",
-							ir, psr);
-				}
-			}
-			if (ir & MTT_IR_WDI_MASK)
-				netdev_warn(dev,
-					"Message RAM watchdog not handled\n");
-
-			if (ir & MTT_IR_BEC_MASK)
-				netdev_warn(dev, "mram Bit error detected"
-						"and corrected\n");
-
-			if (ir & MTT_IR_BEU_MASK)
-				netdev_warn(dev, "mram Bit error detected"
-						"and uncorrected\n");
-		}
-
-		if (ir & MTT_IR_TOO_MASK) {
-			ack = MTT_IR_TOO_MASK;
-			ttcan_ir_write(priv->ttcan, ack);
-			netdev_warn(dev, "Rx timeout not handled\n");
-		}
-
-		/* High Priority Message */
-		if (ir & MTTCAN_RX_HP_INTR) {
-			struct ttcanfd_frame ttcanfd;
-			ack = MTT_IR_HPM_MASK;
-			ttcan_ir_write(priv->ttcan, ack);
-			if (ttcan_read_hp_mesgs(priv->ttcan, &ttcanfd))
-				work_done += mttcan_hpm_do_receive(dev,
-								   &ttcanfd);
-			pr_debug("%s: hp mesg received\n", __func__);
-		}
-
-		/* Handle dedicated buffer */
-		if (ir & MTT_IR_DRX_MASK) {
-			ack = MTT_IR_DRX_MASK;
-			ttcan_ir_write(priv->ttcan, ack);
-			rec_msgs = ttcan_read_rx_buffer(priv->ttcan);
-			work_done +=
-			    mttcan_read_rcv_list(dev, &priv->ttcan->rx_b,
-						 BUFFER, rec_msgs,
-						 quota - work_done);
-			pr_debug("%s: buffer mesg received\n", __func__);
-
-		}
-
-		/* Handle RX Fifo interrupt */
-		if (ir & MTTCAN_RX_FIFO_INTR) {
-			if (ir & MTT_IR_RF1L_MASK) {
-				netdev_warn(dev, "%s: some msgs lost on in Q1\n",
-					   __func__);
-				ack = MTT_IR_RF1L_MASK;
-				ttcan_ir_write(priv->ttcan, ack);
-				mttcan_handle_lost_frame(dev, 1);
-				work_done++;
-			}
-			if (ir & MTT_IR_RF0L_MASK) {
-				netdev_warn(dev, "%s: some msgs lost on in Q0\n",
-					   __func__);
-				ack = MTT_IR_RF0L_MASK;
-				ttcan_ir_write(priv->ttcan, ack);
-				mttcan_handle_lost_frame(dev, 0);
-				work_done++;
-			}
-
-			if (ir & (MTT_IR_RF1F_MASK | MTT_IR_RF1W_MASK |
-				MTT_IR_RF1N_MASK)) {
-				ack = ir & (MTT_IR_RF1F_MASK |
-					MTT_IR_RF1W_MASK |
-					MTT_IR_RF1N_MASK);
-				ttcan_ir_write(priv->ttcan, ack);
-
-				rec_msgs = ttcan_read_rx_fifo1(priv->ttcan);
-				work_done +=
-				    mttcan_read_rcv_list(dev,
-							 &priv->ttcan->rx_q1,
-							 FIFO_1, rec_msgs,
-							 quota - work_done);
-				pr_debug("%s: msg received in Q1\n", __func__);
-			}
-			if (ir & (MTT_IR_RF0F_MASK | MTT_IR_RF0W_MASK |
-				MTT_IR_RF0N_MASK)) {
-				ack = ir & (MTT_IR_RF0F_MASK |
-					MTT_IR_RF0W_MASK |
-					MTT_IR_RF0N_MASK);
-				ttcan_ir_write(priv->ttcan, ack);
-				rec_msgs = ttcan_read_rx_fifo0(priv->ttcan);
-				work_done +=
-				    mttcan_read_rcv_list(dev,
-							 &priv->ttcan->rx_q0,
-							 FIFO_0, rec_msgs,
-							 quota - work_done);
-				pr_debug("%s: msg received in Q0\n", __func__);
-			}
-		}
-
-		/* Handle Timer wrap around */
-		if (ir & MTT_IR_TSW_MASK) {
-			ack = MTT_IR_TSW_MASK;
-			ttcan_ir_write(priv->ttcan, ack);
-		}
-
-		/* Handle Transmission cancellation finished
-		* TCF interrupt is set when transmission cancelled is request
-		* by TXBCR register but in case wherer DAR (one-shot) is set
-		* the Tx buffers which transmission is not complete due to some
-		* reason are not retransmitted and for those buffers
-		* corresponding bit in TXBCF is set. Handle them to release
-		* Tx queue lockup in software.
-		*/
-		if ((ir & MTT_IR_TCF_MASK) || (priv->can.ctrlmode &
-			CAN_CTRLMODE_ONE_SHOT)) {
-			if (ir & MTT_IR_TCF_MASK) {
-				ack = MTT_IR_TCF_MASK;
-				ttcan_ir_write(priv->ttcan, ack);
-			}
-			mttcan_tx_cancelled(dev);
-		}
-
-		if (ir & MTT_IR_TC_MASK) {
-			ack = MTT_IR_TC_MASK;
-			ttcan_ir_write(priv->ttcan, ack);
-			mttcan_tx_complete(dev);
-		}
-
-		if (ir & MTT_IR_TFE_MASK) {
-			/*
-			 * netdev_info(dev, "Tx Fifo Empty %x\n", ir);
-			 */
-			ack = MTT_IR_TFE_MASK;
-			ttcan_ir_write(priv->ttcan, ack);
-		}
-
-		/* Handle Tx Event */
-		if (ir & MTTCAN_TX_EV_FIFO_INTR) {
-			/* New Tx Event */
-			if ((ir & MTT_IR_TEFN_MASK) ||
-				(ir & MTT_IR_TEFW_MASK)) {
-				ttcan_read_txevt_fifo(priv->ttcan);
-				mttcan_tx_event(dev);
-			}
-
-			if ((ir & MTT_IR_TEFL_MASK) &&
-				priv->ttcan->tx_config.evt_q_num)
-				if (printk_ratelimit())
-					netdev_warn(dev, "Tx event lost\n");
-
-			ack = MTTCAN_TX_EV_FIFO_INTR;
-			ttcan_ir_write(priv->ttcan, ack);
-		}
-
-	}
-
-	if (ttir) {
-		/* Handle CAN TT interrupts */
-		unsigned int tt_err = 0;
-		unsigned int ttost = 0;
-
-		if (ttir & 0x7B100) {
-			tt_err = 1;
-			ttost = ttcan_get_ttost(priv->ttcan);
-		}
-		if (ttir & MTT_TTIR_CER_MASK)
-			netdev_warn(dev, "TT Configuration Error\n");
-		if (ttir & MTT_TTIR_AW_MASK)
-			netdev_warn(dev, "TT Application wdt triggered\n");
-		if (ttir & MTT_TTIR_WT_MASK)
-			netdev_warn(dev, "TT Referrence Mesg missing\n");
-		if (ttir & MTT_TTIR_IWT_MASK)
-			netdev_warn(dev, "TT Initialization Watch Triggered\n");
-		if (ttir & MTT_TTIR_SE2_MASK || ttir & MTT_TTIR_SE1_MASK)
-			netdev_warn(dev, "TT Scheduling error SE%d\n",
-				(ttir & MTT_TTIR_SE1_MASK) ? 1 : 2);
-		if (ttir & MTT_TTIR_TXO_MASK)
-			netdev_warn(dev, "TT Tx count overflow\n");
-		if (ttir & MTT_TTIR_TXU_MASK)
-			netdev_warn(dev, "TT Tx count underflow\n");
-		if (ttir & MTT_TTIR_GTE_MASK)
-			netdev_warn(dev, "TT Global timer error\n");
-		if (ttir & MTT_TTIR_GTD_MASK)
-			netdev_warn(dev, "TT Global time discontinuity\n");
-		if (ttir & MTT_TTIR_GTW_MASK)
-			netdev_info(dev, "TT Global time wrapped\n");
-		if (ttir & MTT_TTIR_SWE_MASK)
-			netdev_info(dev, "TT Stop watch event\n");
-		if (ttir & MTT_TTIR_TTMI_MASK)
-			netdev_warn(dev, "TT TMI event (int)\n");
-		if (ttir & MTT_TTIR_RTMI_MASK)
-			netdev_warn(dev, "TT Register TMI\n");
-		if (ttir & MTT_TTIR_SOG_MASK)
-			netdev_info(dev, "TT Start of Gap\n");
-		if (ttir & MTT_TTIR_SMC_MASK)
-			netdev_info(dev, "TT Start of Matrix Cycle\n");
-		if (ttir & MTT_TTIR_SBC_MASK)
-			netdev_info(dev, "TT Start of Basic Cycle\n");
-		if (tt_err)
-			netdev_err(dev, "TTOST 0x%x\n", ttost);
-		ttack = 0xFFFFFFFF;
-		ttcan_ttir_write(priv->ttcan, ttack);
-	}
-end:
-	if (work_done < quota) {
-		napi_complete(napi);
-
-		if (priv->can.state != CAN_STATE_BUS_OFF)
-			ttcan_set_intrpts(priv->ttcan, 1);
-	}
-
-	return work_done;
 }
 
 static int mttcan_get_berr_counter(const struct net_device *dev,
@@ -1076,10 +771,6 @@ static void mttcan_start(struct net_device *dev)
 	}
 
 	ttcan_set_intrpts(priv->ttcan, 1);
-
-	if (priv->poll)
-		schedule_delayed_work(&priv->can_work,
-				      msecs_to_jiffies(MTTCAN_POLL_TIME));
 }
 
 static void mttcan_stop(struct mttcan_priv *priv)
@@ -1109,6 +800,7 @@ static struct net_device *alloc_mttcan_dev(void)
 {
 	struct net_device *dev;
 	struct mttcan_priv *priv;
+	int err;
 
 	dev = alloc_candev(sizeof(struct mttcan_priv), MTT_CAN_TX_OBJ_NUM);
 	if (!dev)
@@ -1129,57 +821,184 @@ static struct net_device *alloc_mttcan_dev(void)
 	    CAN_CTRLMODE_LISTENONLY | CAN_CTRLMODE_FD | CAN_CTRLMODE_FD_NON_ISO
 	    | CAN_CTRLMODE_BERR_REPORTING | CAN_CTRLMODE_ONE_SHOT;
 
-	netif_napi_add_weight(dev, &priv->napi, mttcan_poll_ir, MTT_CAN_NAPI_WEIGHT);
+	err = can_rx_offload_add_manual(dev, &priv->offload,
+					MTT_CAN_NAPI_WEIGHT);
+	if (err) {
+		free_candev(dev);
+		return NULL;
+	}
 
 	return dev;
+}
+
+static void mttcan_handle_errors(struct net_device *dev, u32 ir, u32 psr)
+{
+	struct mttcan_priv *priv = netdev_priv(dev);
+
+	if ((ir & MTT_IR_EW_MASK) && (psr & MTT_PSR_EW_MASK)) {
+		mttcan_state_change(dev, CAN_STATE_ERROR_WARNING);
+		netdev_warn(dev, "entered error warning state\n");
+	}
+	if ((ir & MTT_IR_EP_MASK) && (psr & MTT_PSR_EP_MASK)) {
+		mttcan_state_change(dev, CAN_STATE_ERROR_PASSIVE);
+		netdev_err(dev, "entered error passive state\n");
+	}
+	if ((ir & MTT_IR_BO_MASK) && (psr & MTT_PSR_BO_MASK)) {
+		mttcan_state_change(dev, CAN_STATE_BUS_OFF);
+		netdev_err(dev, "entered bus off state\n");
+	}
+	if (((ir & MTT_IR_EP_MASK) && !(psr & MTT_PSR_EP_MASK)) ||
+	    ((ir & MTT_IR_EW_MASK) && !(psr & MTT_PSR_EW_MASK))) {
+		if (ir & MTT_IR_EP_MASK) {
+			netdev_dbg(dev, "left error passive state\n");
+			priv->can.state = CAN_STATE_ERROR_WARNING;
+		} else {
+			netdev_dbg(dev, "left error warning state\n");
+			priv->can.state = CAN_STATE_ERROR_ACTIVE;
+		}
+	}
+
+	/* Handle Bus error change */
+	if ((priv->can.ctrlmode & CAN_CTRLMODE_BERR_REPORTING) &&
+	    (ir & (MTT_IR_PED_MASK | MTT_IR_PEA_MASK))) {
+		enum ttcan_lec_type lec;
+
+		if (ir & MTT_IR_PEA_MASK)
+			lec = (psr & MTT_PSR_LEC_MASK) >> MTT_PSR_LEC_SHIFT;
+		else
+			lec = (psr & MTT_PSR_DLEC_MASK) >> MTT_PSR_DLEC_SHIFT;
+		mttcan_handle_bus_err(dev, lec);
+	}
+
+	if (ir & MTT_IR_WDI_MASK)
+		netdev_warn(dev, "Message RAM watchdog not handled\n");
+	if (ir & MTT_IR_BEC_MASK)
+		netdev_warn(dev, "mram Bit error detected and corrected\n");
+	if (ir & MTT_IR_BEU_MASK)
+		netdev_warn(dev, "mram Bit error detected and uncorrected\n");
+}
+
+static void mttcan_handle_tt_irq(struct net_device *dev, u32 ttir)
+{
+	struct mttcan_priv *priv = netdev_priv(dev);
+	u32 ttost = 0;
+
+	/* If tt_stop > 0, then stop when TT interrupt count > tt_stop */
+	if (priv->tt_param[1] && priv->tt_intrs++ > priv->tt_param[1])
+		ttcan_set_config_change_enable(priv->ttcan);
+
+	if (ttir & 0x7B100)
+		ttost = ttcan_get_ttost(priv->ttcan);
+
+	if (ttir & MTT_TTIR_CER_MASK)
+		netdev_warn(dev, "TT Configuration Error\n");
+	if (ttir & MTT_TTIR_AW_MASK)
+		netdev_warn(dev, "TT Application wdt triggered\n");
+	if (ttir & MTT_TTIR_WT_MASK)
+		netdev_warn(dev, "TT Referrence Mesg missing\n");
+	if (ttir & MTT_TTIR_IWT_MASK)
+		netdev_warn(dev, "TT Initialization Watch Triggered\n");
+	if (ttir & MTT_TTIR_SE2_MASK || ttir & MTT_TTIR_SE1_MASK)
+		netdev_warn(dev, "TT Scheduling error SE%d\n",
+			    (ttir & MTT_TTIR_SE1_MASK) ? 1 : 2);
+	if (ttir & MTT_TTIR_TXO_MASK)
+		netdev_warn(dev, "TT Tx count overflow\n");
+	if (ttir & MTT_TTIR_TXU_MASK)
+		netdev_warn(dev, "TT Tx count underflow\n");
+	if (ttir & MTT_TTIR_GTE_MASK)
+		netdev_warn(dev, "TT Global timer error\n");
+	if (ttir & MTT_TTIR_GTD_MASK)
+		netdev_warn(dev, "TT Global time discontinuity\n");
+	if (ttir & MTT_TTIR_GTW_MASK)
+		netdev_info(dev, "TT Global time wrapped\n");
+	if (ttir & MTT_TTIR_SWE_MASK)
+		netdev_info(dev, "TT Stop watch event\n");
+	if (ttir & MTT_TTIR_TTMI_MASK)
+		netdev_warn(dev, "TT TMI event (int)\n");
+	if (ttir & MTT_TTIR_RTMI_MASK)
+		netdev_warn(dev, "TT Register TMI\n");
+	if (ttir & MTT_TTIR_SOG_MASK)
+		netdev_info(dev, "TT Start of Gap\n");
+	if (ttir & MTT_TTIR_SMC_MASK)
+		netdev_info(dev, "TT Start of Matrix Cycle\n");
+	if (ttir & MTT_TTIR_SBC_MASK)
+		netdev_info(dev, "TT Start of Basic Cycle\n");
+	if (ttost)
+		netdev_err(dev, "TTOST 0x%x\n", ttost);
 }
 
 static irqreturn_t mttcan_isr(int irq, void *dev_id)
 {
 	struct net_device *dev = (struct net_device *)dev_id;
 	struct mttcan_priv *priv = netdev_priv(dev);
+	struct ttcan_controller *ttcan = priv->ttcan;
+	u32 ir, ttir, psr;
 
-	priv->irqstatus = ttcan_read_ir(priv->ttcan);
-	priv->tt_irqstatus = ttcan_read_ttir(priv->ttcan);
+	ir = ttcan_read_ir(ttcan);
+	ttir = ttcan_read_ttir(ttcan);
 
-	if (!priv->irqstatus && !priv->tt_irqstatus)
+	if (!ir && !ttir)
 		return IRQ_NONE;
 
-	/* if there is error, read the PSR register now */
-	if (priv->irqstatus & MTTCAN_ERR_INTR)
-		priv->ttcan->proto_state = ttcan_read_psr(priv->ttcan);
+	/* acknowledge exactly the interrupts handled in this run */
+	if (ir)
+		ttcan_ir_write(ttcan, ir);
+	if (ttir)
+		ttcan_ttir_write(ttcan, ttir);
 
-	/* If tt_stop > 0, then stop when TT interrupt count > tt_stop */
-	if (priv->tt_param[1] && priv->tt_irqstatus)
-		if (priv->tt_intrs++ > priv->tt_param[1])
-			ttcan_set_config_change_enable(priv->ttcan);
+	if (ir & MTTCAN_ERR_INTR) {
+		psr = ttcan_read_psr(ttcan);
+		ttcan->proto_state = psr;
+		mttcan_handle_errors(dev, ir, psr);
+	}
 
-	/* disable and clear all interrupts */
-	ttcan_set_intrpts(priv->ttcan, 0);
+	if (ir & MTT_IR_TOO_MASK)
+		netdev_warn(dev, "Rx timeout not handled\n");
 
-	/* schedule the NAPI */
-	napi_schedule(&priv->napi);
+	/* Rx FIFOs, Rx buffers */
+	if (ir & MTT_IR_RF0L_MASK) {
+		netdev_warn(dev, "some msgs lost in Rx FIFO 0\n");
+		mttcan_handle_lost_frame(dev);
+	}
+	if (ir & MTT_IR_RF1L_MASK) {
+		netdev_warn(dev, "some msgs lost in Rx FIFO 1\n");
+		mttcan_handle_lost_frame(dev);
+	}
+	if (ir & (MTT_IR_RF0N_MASK | MTT_IR_RF0W_MASK | MTT_IR_RF0F_MASK))
+		mttcan_rx_fifo(priv, 0);
+	if (ir & (MTT_IR_RF1N_MASK | MTT_IR_RF1W_MASK | MTT_IR_RF1F_MASK))
+		mttcan_rx_fifo(priv, 1);
+	if (ir & MTT_IR_DRX_MASK)
+		mttcan_rx_buffers(priv);
+
+	/* Tx completion / cancellation
+	 *
+	 * TCF interrupt is set when transmission cancellation is requested
+	 * by TXBCR register but in case where DAR (one-shot) is set the Tx
+	 * buffers which transmission is not complete due to some reason are
+	 * not retransmitted and for those buffers the corresponding bit in
+	 * TXBCF is set. Handle them to release Tx queue lockup in software.
+	 */
+	if ((ir & MTT_IR_TCF_MASK) ||
+	    (priv->can.ctrlmode & CAN_CTRLMODE_ONE_SHOT))
+		mttcan_tx_cancelled(dev);
+
+	if (ttcan->tx_config.evt_q_num) {
+		if (ir & (MTT_IR_TEFN_MASK | MTT_IR_TEFW_MASK |
+			  MTT_IR_TEFF_MASK))
+			mttcan_tx_event(dev);
+		if (ir & MTT_IR_TEFL_MASK)
+			netdev_warn_once(dev, "Tx event lost\n");
+	} else if (ir & MTT_IR_TC_MASK) {
+		mttcan_tx_complete(dev);
+	}
+
+	if (ttir)
+		mttcan_handle_tt_irq(dev, ttir);
+
+	can_rx_offload_irq_finish(&priv->offload);
 
 	return IRQ_HANDLED;
-}
-
-static void mttcan_work(struct work_struct *work)
-{
-	struct mttcan_priv *priv = container_of(to_delayed_work(work),
-						struct mttcan_priv, can_work);
-
-	priv->irqstatus = ttcan_read_ir(priv->ttcan);
-	priv->tt_irqstatus = ttcan_read_ttir(priv->ttcan);
-
-	if (priv->irqstatus || priv->tt_irqstatus) {
-		/* disable and clear all interrupts */
-		ttcan_set_intrpts(priv->ttcan, 0);
-
-		/* schedule the NAPI */
-		napi_schedule(&priv->napi);
-	}
-	schedule_delayed_work(&priv->can_work,
-		msecs_to_jiffies(MTTCAN_POLL_TIME));
 }
 
 static int mttcan_power_up(struct mttcan_priv *priv)
@@ -1225,7 +1044,7 @@ static int mttcan_open(struct net_device *dev)
 		goto fail;
 	}
 
-	napi_enable(&priv->napi);
+	can_rx_offload_enable(&priv->offload);
 	mttcan_start(dev);
 	netif_start_queue(dev);
 
@@ -1243,8 +1062,8 @@ static int mttcan_close(struct net_device *dev)
 	struct mttcan_priv *priv = netdev_priv(dev);
 
 	netif_stop_queue(dev);
-	napi_disable(&priv->napi);
 	mttcan_stop(priv);
+	can_rx_offload_disable(&priv->offload);
 	free_irq(dev->irq, dev);
 
 	/* When we do power_down, it resets the mttcan HW by setting
@@ -1267,6 +1086,7 @@ static netdev_tx_t mttcan_start_xmit(struct sk_buff *skb,
 	int msg_no = -1;
 	struct mttcan_priv *priv = netdev_priv(dev);
 	struct canfd_frame *frame = (struct canfd_frame *)skb->data;
+	unsigned long flags;
 
 	if (can_dropped_invalid_skb(dev, skb))
 		return NETDEV_TX_OK;
@@ -1274,7 +1094,7 @@ static netdev_tx_t mttcan_start_xmit(struct sk_buff *skb,
 	if (can_is_canfd_skb(skb))
 		frame->flags |= CAN_FD_FLAG;
 
-	spin_lock_bh(&priv->tx_lock);
+	spin_lock_irqsave(&priv->tx_lock, flags);
 
 	/* Write Tx message to controller */
 	msg_no = ttcan_tx_msg_buffer_write(priv->ttcan,
@@ -1285,7 +1105,7 @@ static netdev_tx_t mttcan_start_xmit(struct sk_buff *skb,
 
 	if (msg_no < 0) {
 		netif_stop_queue(dev);
-		spin_unlock_bh(&priv->tx_lock);
+		spin_unlock_irqrestore(&priv->tx_lock, flags);
 		return NETDEV_TX_BUSY;
 	}
 	can_put_echo_skb(skb, dev, msg_no, 0);
@@ -1300,7 +1120,7 @@ static netdev_tx_t mttcan_start_xmit(struct sk_buff *skb,
 		netdev_err(dev, "Writing to occupied echo_skb buffer\n");
 	clear_bit(msg_no, &priv->ttcan->tx_obj_cancelled);
 
-	spin_unlock_bh(&priv->tx_lock);
+	spin_unlock_irqrestore(&priv->tx_lock, flags);
 
 	return NETDEV_TX_OK;
 }
@@ -1477,7 +1297,7 @@ static void free_mttcan_dev(struct net_device *dev)
 {
 	struct mttcan_priv *priv = netdev_priv(dev);
 
-	netif_napi_del(&priv->napi);
+	can_rx_offload_del(&priv->offload);
 	free_candev(dev);
 }
 
@@ -1596,7 +1416,6 @@ static int mttcan_probe(struct platform_device *pdev)
 		goto exit_free_can;
 
 	/* set device-tree properties */
-	priv->poll = of_property_read_bool(np, "use-polling");
 
 	if (of_property_read_u32_array(np, "tt-param", priv->tt_param, 2) != 0) {
 		pr_info("TT CAN feature is not supported\n");
@@ -1634,18 +1453,10 @@ static int mttcan_probe(struct platform_device *pdev)
 	priv->ttcan->mram_base = mesg_ram->start;
 	priv->ttcan->mram_size = mesg_ram->end - mesg_ram->start + 1;
 	priv->ttcan->mram_vbase = mram_addr;
-	INIT_LIST_HEAD(&priv->ttcan->rx_q0);
-	INIT_LIST_HEAD(&priv->ttcan->rx_q1);
-	INIT_LIST_HEAD(&priv->ttcan->rx_b);
-	INIT_LIST_HEAD(&priv->ttcan->tx_evt);
 
 	platform_set_drvdata(pdev, dev);
 	SET_NETDEV_DEV(dev, &pdev->dev);
 
-	if (priv->poll) {
-		dev_info(&pdev->dev, "Polling Mode enabled\n");
-		INIT_DELAYED_WORK(&priv->can_work, mttcan_work);
-	}
 	INIT_DELAYED_WORK(&priv->drv_restart_work, mttcan_bus_off_restart);
 
 	ret = mttcan_prepare_clock(priv);
@@ -1693,9 +1504,6 @@ static int mttcan_remove(struct platform_device *pdev)
 {
 	struct net_device *dev = platform_get_drvdata(pdev);
 	struct mttcan_priv *priv = netdev_priv(dev);
-
-	if (priv->poll)
-		cancel_delayed_work_sync(&priv->can_work);
 
 	dev_info(&dev->dev, "%s\n", __func__);
 
