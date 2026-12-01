@@ -14,7 +14,7 @@ static ssize_t show_std_fltr(struct device *dev,
 	struct device_attribute *devattr, char *buf)
 {
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
-	int cur_filter_size = priv->ttcan->fltr_config.std_fltr_size;
+	int cur_filter_size = priv->fltr_config.std_fltr_size;
 	ssize_t ret, total = 0;
 	int i = 0;
 
@@ -27,7 +27,7 @@ static ssize_t show_std_fltr(struct device *dev,
 	total += ret;
 	while (cur_filter_size--) {
 		ret = sprintf(buf+total, "%d. 0x%x\n", i,
-			ttcan_get_std_id_filter(priv->ttcan, i));
+			ttcan_get_std_id_filter(priv, i));
 		if (ret < 0) {
 			pr_err("sprintf() failed at line %d\n", __LINE__);
 			return -ENOMEM;
@@ -43,7 +43,7 @@ static ssize_t show_xtd_fltr(struct device *dev,
 	struct device_attribute *devattr, char *buf)
 {
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
-	int cur_filter_size = priv->ttcan->fltr_config.xtd_fltr_size;
+	int cur_filter_size = priv->fltr_config.xtd_fltr_size;
 	ssize_t ret, total = 0;
 	int i = 0;
 
@@ -56,7 +56,7 @@ static ssize_t show_xtd_fltr(struct device *dev,
 	total += ret;
 	while (cur_filter_size--) {
 		ret = sprintf(buf+total, "%d. 0x%llx\n", i,
-			ttcan_get_xtd_id_filter(priv->ttcan, i));
+			ttcan_get_xtd_id_filter(priv, i));
 		if (ret < 0) {
 			pr_err("sprintf() failed at line %d\n", __LINE__);
 			return -ENOMEM;
@@ -74,7 +74,7 @@ static ssize_t show_gfc_fltr(struct device *dev,
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
 
 	return sprintf(buf, "%s\n0x%x\n", "Global filter",
-			ttcan_get_gfc(priv->ttcan));
+			ttcan_get_gfc(priv));
 }
 
 static ssize_t store_gfc_fltr(struct device *dev,
@@ -83,7 +83,6 @@ static ssize_t store_gfc_fltr(struct device *dev,
 {
 	struct net_device *ndev = to_net_dev(dev);
 	struct mttcan_priv *priv = netdev_priv(ndev);
-	struct ttcan_controller *ttcan = priv->ttcan;
 	unsigned int anfs, anfe;
 	unsigned int rrfs, rrfe;
 	u32 gfc;
@@ -103,14 +102,14 @@ static ssize_t store_gfc_fltr(struct device *dev,
 	}
 
 	if (((anfs == GFC_ANFS_RXFIFO_0) || (anfe == GFC_ANFE_RXFIFO_0))
-	    && (ttcan->mram_cfg[MRAM_RXF0].num == 0U)) {
+	    && (priv->mram_cfg[MRAM_RXF0].num == 0U)) {
 		dev_err(priv->device, "RX FIFO 0 is not used currently.");
 		dev_err(priv->device, " Change it via DT\n");
 		return -EINVAL;
 	}
 
 	if (((anfs == GFC_ANFS_RXFIFO_1) || (anfe == GFC_ANFE_RXFIFO_1))
-	    && (ttcan->mram_cfg[MRAM_RXF1].num == 0U)) {
+	    && (priv->mram_cfg[MRAM_RXF1].num == 0U)) {
 		dev_err(priv->device, "RX FIFO 1 is not used currently.");
 		dev_err(priv->device, " Change it via DT\n");
 		return -EINVAL;
@@ -123,7 +122,7 @@ static ssize_t store_gfc_fltr(struct device *dev,
 	gfc |= (rrfe << MTT_GFC_RRFE_SHIFT) & MTT_GFC_RRFE_MASK;
 
 	priv->gfc_reg = gfc;
-	ttcan_set_gfc(priv->ttcan, gfc);
+	ttcan_set_gfc(priv, gfc);
 
 	return count;
 }
@@ -134,7 +133,7 @@ static ssize_t show_xidam(struct device *dev,
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
 
 	return sprintf(buf, "%s\n0x%x\n", "XIDAM",
-			ttcan_get_xidam(priv->ttcan));
+			ttcan_get_xidam(priv));
 }
 
 static ssize_t store_xidam(struct device *dev,
@@ -157,7 +156,7 @@ static ssize_t store_xidam(struct device *dev,
 	}
 
 	priv->xidam_reg = xidam;
-	ttcan_set_xidam(priv->ttcan, xidam);
+	ttcan_set_xidam(priv, xidam);
 
 	return count;
 }
@@ -165,7 +164,6 @@ static ssize_t store_xidam(struct device *dev,
 static int mttcan_check_fec_validity(struct mttcan_priv *priv,
 				     unsigned int fec)
 {
-	struct ttcan_controller *ttcan = priv->ttcan;
 
 	if (fec > FEC_RXBUF) {
 		dev_err(priv->device, "sfec/efec should be in range 0-7\n");
@@ -173,20 +171,20 @@ static int mttcan_check_fec_validity(struct mttcan_priv *priv,
 	}
 
 	if (((fec == FEC_RXFIFO_0) || (fec == FEC_RXFIFO_0_PRIO)) &&
-	    (ttcan->mram_cfg[MRAM_RXF0].num == 0U)) {
+	    (priv->mram_cfg[MRAM_RXF0].num == 0U)) {
 		dev_err(priv->device, "RX FIFO 0 is not used currently.");
 		dev_err(priv->device, " Change it via DT\n");
 		return -EINVAL;
 	}
 
 	if (((fec == FEC_RXFIFO_1) || (fec == FEC_RXFIFO_1_PRIO)) &&
-	    (ttcan->mram_cfg[MRAM_RXF1].num == 0U)) {
+	    (priv->mram_cfg[MRAM_RXF1].num == 0U)) {
 		dev_err(priv->device, "RX FIFO 1 is not used currently.");
 		dev_err(priv->device, " Change it via DT\n");
 		return -EINVAL;
 	}
 
-	if ((fec == FEC_RXBUF) && (ttcan->mram_cfg[MRAM_RXB].num == 0U)) {
+	if ((fec == FEC_RXBUF) && (priv->mram_cfg[MRAM_RXB].num == 0U)) {
 		dev_err(priv->device, "RX Buffer is not used currently.");
 		dev_err(priv->device, " Change it via DT\n");
 		return -EINVAL;
@@ -223,10 +221,10 @@ static ssize_t store_std_fltr(struct device *dev,
 	}
 	items = ret;
 
-	cur_filter_size = priv->ttcan->fltr_config.std_fltr_size;
+	cur_filter_size = priv->fltr_config.std_fltr_size;
 
 	if ((idx > cur_filter_size) || (idx == -1)) {
-		if (cur_filter_size >= priv->ttcan->mram_cfg[MRAM_SIDF].num) {
+		if (cur_filter_size >= priv->mram_cfg[MRAM_SIDF].num) {
 			dev_err(dev, "Max Invalid std filter Index\n");
 			return -ENOSPC;
 		}
@@ -246,14 +244,14 @@ static ssize_t store_std_fltr(struct device *dev,
 
 		/* array access based on user provided index */
 		idx = array_index_nospec(idx, cur_filter_size + 1);
-		ttcan_set_std_id_filter(priv->ttcan, priv->std_shadow,
+		ttcan_set_std_id_filter(priv, priv->std_shadow,
 			idx, (u8)sft, (u8)sfec, sfid1, sfid2);
 		if (idx == cur_filter_size)
-			priv->ttcan->fltr_config.std_fltr_size++;
+			priv->fltr_config.std_fltr_size++;
 	} else {
-		ttcan_set_std_id_filter(priv->ttcan, priv->std_shadow,
+		ttcan_set_std_id_filter(priv, priv->std_shadow,
 			cur_filter_size, (u8) sft, (u8)sfec, sfid1, sfid2);
-			priv->ttcan->fltr_config.std_fltr_size++;
+			priv->fltr_config.std_fltr_size++;
 	}
 	return count;
 }
@@ -286,10 +284,10 @@ static ssize_t store_xtd_fltr(struct device *dev,
 	}
 	items = ret;
 
-	cur_filter_size = priv->ttcan->fltr_config.xtd_fltr_size;
+	cur_filter_size = priv->fltr_config.xtd_fltr_size;
 
 	if ((idx > cur_filter_size) || (idx == -1)) {
-		if (cur_filter_size >= priv->ttcan->mram_cfg[MRAM_XIDF].num) {
+		if (cur_filter_size >= priv->mram_cfg[MRAM_XIDF].num) {
 			dev_err(dev, "Max Invalid xtd filter Index\n");
 			return -ENOSPC;
 		}
@@ -309,14 +307,14 @@ static ssize_t store_xtd_fltr(struct device *dev,
 
 		/* array access based on user provided index */
 		idx = array_index_nospec(idx, cur_filter_size + 1);
-		ttcan_set_xtd_id_filter(priv->ttcan, priv->xtd_shadow,
+		ttcan_set_xtd_id_filter(priv, priv->xtd_shadow,
 			idx, (u8) eft, (u8) efec, efid1, efid2);
 		if (idx == cur_filter_size)
-			priv->ttcan->fltr_config.xtd_fltr_size++;
+			priv->fltr_config.xtd_fltr_size++;
 	} else {
-		ttcan_set_xtd_id_filter(priv->ttcan, priv->xtd_shadow,
+		ttcan_set_xtd_id_filter(priv, priv->xtd_shadow,
 			cur_filter_size, (u8) eft, (u8) efec, efid1, efid2);
-		priv->ttcan->fltr_config.xtd_fltr_size++;
+		priv->fltr_config.xtd_fltr_size++;
 	}
 	return count;
 }
@@ -327,7 +325,7 @@ static ssize_t show_tx_cancel(struct device *dev,
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
 
 	return sprintf(buf, "%s\n0x%x\n", "TXBCF",
-			ttcan_read_tx_cancelled_reg(priv->ttcan));
+			ttcan_read_tx_cancelled_reg(priv));
 }
 
 static ssize_t store_tx_cancel(struct device *dev,
@@ -345,7 +343,7 @@ static ssize_t store_tx_cancel(struct device *dev,
 		return -EINVAL;
 	}
 
-	ttcan_set_tx_cancel_request(priv->ttcan, txcbr);
+	ttcan_set_tx_cancel_request(priv, txcbr);
 
 	return count;
 }
@@ -356,7 +354,7 @@ static ssize_t show_ttrmc(struct device *dev,
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
 
 	return sprintf(buf, "%s\n0x%x\n", "TTRMC",
-			ttcan_get_ttrmc(priv->ttcan));
+			ttcan_get_ttrmc(priv));
 }
 
 static ssize_t store_ttrmc(struct device *dev,
@@ -378,7 +376,7 @@ static ssize_t store_ttrmc(struct device *dev,
 		return -EINVAL;
 	}
 
-	ttcan_set_ref_mesg(priv->ttcan, rid, rmps, xtd);
+	ttcan_set_ref_mesg(priv, rid, rmps, xtd);
 
 	return count;
 }
@@ -389,7 +387,7 @@ static ssize_t show_ttocf(struct device *dev,
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
 
 	return sprintf(buf, "%s\n0x%x\n", "TTOCF",
-			ttcan_get_ttocf(priv->ttcan));
+			ttcan_get_ttocf(priv));
 }
 
 static ssize_t store_ttocf(struct device *dev,
@@ -415,7 +413,7 @@ static ssize_t store_ttocf(struct device *dev,
 		return -EINVAL;
 	}
 
-	ttcan_set_tt_config(priv->ttcan, evtp, ecc, egtf,
+	ttcan_set_tt_config(priv, evtp, ecc, egtf,
 		awl, eecs, irto, ldsdl, tm, gen, om);
 
 	return count;
@@ -427,7 +425,7 @@ static ssize_t show_ttmlm(struct device *dev,
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
 
 	return sprintf(buf, "%s\n0x%x\n", "TTMLM",
-			ttcan_get_ttmlm(priv->ttcan));
+			ttcan_get_ttmlm(priv));
 }
 
 static ssize_t store_ttmlm(struct device *dev,
@@ -450,7 +448,7 @@ static ssize_t store_ttmlm(struct device *dev,
 		return -EINVAL;
 	}
 
-	ttcan_set_matrix_limits(priv->ttcan, entt, txew, css, ccm);
+	ttcan_set_matrix_limits(priv, entt, txew, css, ccm);
 
 	return count;
 }
@@ -461,7 +459,7 @@ static ssize_t show_tttmc(struct device *dev,
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
 
 	return sprintf(buf, "%s\n0x%x\n", "TTTMC",
-			ttcan_get_tttmc(priv->ttcan));
+			ttcan_get_tttmc(priv));
 }
 
 static ssize_t store_tttmc(struct device *dev,
@@ -486,12 +484,12 @@ static ssize_t store_tttmc(struct device *dev,
 	if (tme > 64)
 		tme = 64;
 
-	tttmc = ttcan_get_tttmc(priv->ttcan);
+	tttmc = ttcan_get_tttmc(priv);
 	tttmc &= ~MTT_TTTMC_TME_MASK;
 	tttmc |= (tme << MTT_TTTMC_TME_SHIFT) &
 		MTT_TTTMC_TME_MASK;
 
-	ttcan_set_tttmc(priv->ttcan, tttmc);
+	ttcan_set_tttmc(priv, tttmc);
 
 	return count;
 }
@@ -502,7 +500,7 @@ static ssize_t show_cccr_txbar(struct device *dev,
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
 	unsigned int init = 0;
 
-	init = ttcan_get_cccr(priv->ttcan) & 0x1;
+	init = ttcan_get_cccr(priv) & 0x1;
 	return sprintf(buf, "CCCR.INIT %s\n", init ? "set" : "reset");
 }
 
@@ -522,9 +520,9 @@ static ssize_t store_cccr_txbar(struct device *dev,
 
 	/* usage: set/reset */
 	if (strcmp("set", str) == 0)
-		ttcan_set_config_change_enable(priv->ttcan);
+		ttcan_set_config_change_enable(priv);
 	else if (strcmp("reset", str) == 0)
-		ttcan_reset_config_change_enable(priv->ttcan);
+		ttcan_reset_config_change_enable(priv);
 	else {
 		dev_err(dev, "Invalid String\n");
 		pr_err("valid strings: set/reset\n");
@@ -532,7 +530,7 @@ static ssize_t store_cccr_txbar(struct device *dev,
 	}
 
 	txbar = (1UL << txbar) - 1;
-	ttcan_set_txbar(priv->ttcan, txbar);
+	ttcan_set_txbar(priv, txbar);
 
 	return count;
 }
@@ -558,7 +556,7 @@ static ssize_t store_txbar(struct device *dev,
 	}
 
 	txbar = (1UL << txbar) - 1;
-	ttcan_set_txbar(priv->ttcan, txbar);
+	ttcan_set_txbar(priv, txbar);
 
 	return count;
 }
@@ -567,7 +565,7 @@ static ssize_t show_trigger_mem(struct device *dev,
 	struct device_attribute *devattr, char *buf)
 {
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
-	int cur = priv->ttcan->tt_mem_elements;
+	int cur = priv->tt_mem_elements;
 	ssize_t ret, total = 0;
 	int i = 0;
 
@@ -580,7 +578,7 @@ static ssize_t show_trigger_mem(struct device *dev,
 	total += ret;
 	while (cur--) {
 		ret = sprintf(buf+total, "%d. 0x%llx\n", i,
-			ttcan_get_trigger_mem(priv->ttcan, i));
+			ttcan_get_trigger_mem(priv, i));
 		if (ret < 0) {
 			pr_err("sprintf() failed at line %d\n", __LINE__);
 			return -ENOMEM;
@@ -620,10 +618,10 @@ static ssize_t store_trigger_mem(struct device *dev,
 		return -EINVAL;
 	}
 
-	cur = priv->ttcan->tt_mem_elements;
+	cur = priv->tt_mem_elements;
 
 	if ((idx > cur) || (idx == -1))
-		if (cur >= priv->ttcan->mram_cfg[MRAM_TMC].num) {
+		if (cur >= priv->mram_cfg[MRAM_TMC].num) {
 			dev_err(dev, "Max Invalid Trigger mem Index\n");
 			return -ENOSPC;
 		}
@@ -636,15 +634,15 @@ static ssize_t store_trigger_mem(struct device *dev,
 
 		/* array access based on user provided index */
 		idx = array_index_nospec(idx, cur + 1);
-		ttcan_set_trigger_mem(priv->ttcan, priv->tmc_shadow, idx, tm,
+		ttcan_set_trigger_mem(priv, priv->tmc_shadow, idx, tm,
 			cc, tmin, tmex, type, ftype, mnr);
 
 		if (idx == cur)
-			priv->ttcan->tt_mem_elements++;
+			priv->tt_mem_elements++;
 	} else {
-		ttcan_set_trigger_mem(priv->ttcan,  priv->tmc_shadow, cur, tm,
+		ttcan_set_trigger_mem(priv,  priv->tmc_shadow, cur, tm,
 			cc, tmin, tmex, type, ftype, mnr);
-		priv->ttcan->tt_mem_elements++;
+		priv->tt_mem_elements++;
 	}
 	return count;
 }
@@ -655,7 +653,7 @@ static ssize_t show_tdc_offset(struct device *dev,
 	struct mttcan_priv *priv = netdev_priv(to_net_dev(dev));
 
 	return sprintf(buf, "tdc_offset=0x%x, DBTP.tdc=%d\n",
-		priv->ttcan->tdc_offset, priv->ttcan->tdc);
+		priv->tdc_offset, priv->tdc);
 }
 
 static ssize_t store_tdc_offset(struct device *dev,
@@ -671,11 +669,11 @@ static ssize_t store_tdc_offset(struct device *dev,
 	}
 
 	if (tdc_offset != 0)
-		priv->ttcan->tdc = 1;
+		priv->tdc = 1;
 	else
-		priv->ttcan->tdc = 0;
+		priv->tdc = 0;
 
-	priv->ttcan->tdc_offset = tdc_offset;
+	priv->tdc_offset = tdc_offset;
 
 	return count;
 }

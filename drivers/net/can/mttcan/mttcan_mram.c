@@ -5,10 +5,10 @@
 
 #include "mttcan.h"
 
-int ttcan_read_txevt_ram(struct ttcan_controller *ttcan, u32 read_addr,
+int ttcan_read_txevt_ram(struct mttcan_priv *priv, u32 read_addr,
 				struct mttcan_tx_evt_element *txevt)
 {
-	void __iomem *msg_addr = read_addr + ttcan->mram_vbase;
+	void __iomem *msg_addr = read_addr + priv->mram_vbase;
 	if (!txevt)
 		return -1;
 
@@ -18,12 +18,12 @@ int ttcan_read_txevt_ram(struct ttcan_controller *ttcan, u32 read_addr,
 	return 0;
 }
 
-int ttcan_read_rx_msg_ram(struct ttcan_controller *ttcan, u64 read_addrs,
+int ttcan_read_rx_msg_ram(struct mttcan_priv *priv, u64 read_addrs,
 			  struct ttcanfd_frame *ttcanfd)
 {
 	u32 i = 0, byte_index;
 	u32 msg_data;
-	void __iomem *addr_in_msg_ram = read_addrs + ttcan->mram_vbase;
+	void __iomem *addr_in_msg_ram = read_addrs + priv->mram_vbase;
 	int bytes_to_read = CANFD_MAX_DLEN;
 
 	if (!ttcanfd)
@@ -113,12 +113,12 @@ int ttcan_read_rx_msg_ram(struct ttcan_controller *ttcan, u64 read_addrs,
 	return i;
 }
 
-int ttcan_write_tx_msg_ram(struct ttcan_controller *ttcan, u32 write_addrs,
+int ttcan_write_tx_msg_ram(struct mttcan_priv *priv, u32 write_addrs,
 			   struct ttcanfd_frame *ttcanfd, u8 index)
 {
 	u32 msg_data, idx;
 	int bytes_to_write;
-	void __iomem *addr_in_msg_ram = write_addrs + ttcan->mram_vbase;
+	void __iomem *addr_in_msg_ram = write_addrs + priv->mram_vbase;
 
 	/* T0 */
 	if (ttcanfd->can_id & CAN_FMT)
@@ -142,7 +142,7 @@ int ttcan_write_tx_msg_ram(struct ttcan_controller *ttcan, u32 write_addrs,
 	    (ttcan_len2dlc(ttcanfd->d_len) << TX_BUF_DLC_SHIFT) &
 	    TX_BUF_DLC_MASK;
 
-	if (ttcan->tx_config.evt_q_num)
+	if (priv->tx_config.evt_q_num)
 		msg_data |= TX_BUF_EFC;
 
 	if (ttcanfd->flags & CAN_FD_FLAG)
@@ -194,13 +194,13 @@ int ttcan_write_tx_msg_ram(struct ttcan_controller *ttcan, u32 write_addrs,
 	return idx;
 }
 
-void ttcan_set_std_id_filter(struct ttcan_controller *ttcan, void *std_shadow,
+void ttcan_set_std_id_filter(struct mttcan_priv *priv, void *std_shadow,
 				int filter_index, u8 sft, u8 sfec, u32 sfid1,
 				u32 sfid2)
 {
 	u32 filter_elem = 0;
 	void __iomem *filter_addr =
-	    ttcan->mram_vbase + ttcan->mram_cfg[MRAM_SIDF].off;
+	    priv->mram_vbase + priv->mram_cfg[MRAM_SIDF].off;
 	u32 filter_offset =
 	    (filter_index * SIDF_ELEM_SIZE);
 
@@ -218,12 +218,12 @@ void ttcan_set_std_id_filter(struct ttcan_controller *ttcan, void *std_shadow,
 	writel(filter_elem, (void __iomem *)(filter_addr + filter_offset));
 }
 
-void ttcan_prog_std_id_fltrs(struct ttcan_controller *ttcan, void *std_shadow)
+void ttcan_prog_std_id_fltrs(struct mttcan_priv *priv, void *std_shadow)
 {
 	int idx;
-	u32 list_size = ttcan->mram_cfg[MRAM_SIDF].num;
-	void __iomem *filter_addr = ttcan->mram_vbase +
-					ttcan->mram_cfg[MRAM_SIDF].off;
+	u32 list_size = priv->mram_cfg[MRAM_SIDF].num;
+	void __iomem *filter_addr = priv->mram_vbase +
+					priv->mram_cfg[MRAM_SIDF].off;
 	for (idx = 0; idx < list_size; idx++) {
 		u32 offset = idx * SIDF_ELEM_SIZE;
 		writel(*(u32 *)((u8 *)std_shadow + offset),
@@ -231,21 +231,21 @@ void ttcan_prog_std_id_fltrs(struct ttcan_controller *ttcan, void *std_shadow)
 	}
 }
 
-u32 ttcan_get_std_id_filter(struct ttcan_controller *ttcan, int idx)
+u32 ttcan_get_std_id_filter(struct mttcan_priv *priv, int idx)
 {
-	void __iomem *filter_addr = ttcan->mram_vbase +
-					ttcan->mram_cfg[MRAM_SIDF].off;
+	void __iomem *filter_addr = priv->mram_vbase +
+					priv->mram_cfg[MRAM_SIDF].off;
 
 	u32 filter_offset = idx * SIDF_ELEM_SIZE;
 	return readl(filter_addr + filter_offset);
 }
 
-void ttcan_prog_xtd_id_fltrs(struct ttcan_controller *ttcan, void *xtd_shadow)
+void ttcan_prog_xtd_id_fltrs(struct mttcan_priv *priv, void *xtd_shadow)
 {
 	int idx;
-	u32 list_size = ttcan->mram_cfg[MRAM_XIDF].num;
-	void __iomem *filter_addr = ttcan->mram_vbase +
-					ttcan->mram_cfg[MRAM_XIDF].off;
+	u32 list_size = priv->mram_cfg[MRAM_XIDF].num;
+	void __iomem *filter_addr = priv->mram_vbase +
+					priv->mram_cfg[MRAM_XIDF].off;
 
 	for (idx = 0; idx < list_size; idx++) {
 		u32 offset = idx * XIDF_ELEM_SIZE;
@@ -258,13 +258,13 @@ void ttcan_prog_xtd_id_fltrs(struct ttcan_controller *ttcan, void *xtd_shadow)
 	}
 }
 
-void ttcan_set_xtd_id_filter(struct ttcan_controller *ttcan, void *xtd_shadow,
+void ttcan_set_xtd_id_filter(struct mttcan_priv *priv, void *xtd_shadow,
 				int filter_index, u8 eft, u8 efec, u32 efid1,
 				u32 efid2)
 {
 	struct mttcan_xtd_id_filt_element xfilter_elem;
 	void __iomem *filter_addr =
-	    ttcan->mram_vbase + ttcan->mram_cfg[MRAM_XIDF].off;
+	    priv->mram_vbase + priv->mram_cfg[MRAM_XIDF].off;
 	u32 filter_offset = filter_index * XIDF_ELEM_SIZE;
 
 	xfilter_elem.f0 = (efec << MTT_XTD_FLTR_F0_EFEC_SHIFT) &
@@ -289,11 +289,11 @@ void ttcan_set_xtd_id_filter(struct ttcan_controller *ttcan, void *xtd_shadow,
 			(filter_addr + filter_offset + CAN_WORD_IN_BYTES));
 }
 
-u64 ttcan_get_xtd_id_filter(struct ttcan_controller *ttcan, int idx)
+u64 ttcan_get_xtd_id_filter(struct mttcan_priv *priv, int idx)
 {
 	u64 xtd;
-	void __iomem *filter_addr = ttcan->mram_vbase +
-		ttcan->mram_cfg[MRAM_XIDF].off;
+	void __iomem *filter_addr = priv->mram_vbase +
+		priv->mram_cfg[MRAM_XIDF].off;
 	u32 offset = idx * XIDF_ELEM_SIZE;
 
 	xtd = ((u64) readl(filter_addr + offset + CAN_WORD_IN_BYTES)) << 32;
@@ -301,10 +301,10 @@ u64 ttcan_get_xtd_id_filter(struct ttcan_controller *ttcan, int idx)
 	return xtd;
 }
 
-u64 ttcan_get_trigger_mem(struct ttcan_controller *ttcan, int idx)
+u64 ttcan_get_trigger_mem(struct mttcan_priv *priv, int idx)
 {
 	u64 trig;
-	void __iomem *addr = ttcan->mram_vbase + ttcan->mram_cfg[MRAM_TMC].off;
+	void __iomem *addr = priv->mram_vbase + priv->mram_cfg[MRAM_TMC].off;
 	u32 offset = idx * TRIG_ELEM_SIZE;
 
 	trig = ((u64) readl(addr + offset + CAN_WORD_IN_BYTES)) << 32;
@@ -312,12 +312,12 @@ u64 ttcan_get_trigger_mem(struct ttcan_controller *ttcan, int idx)
 	return trig;
 }
 
-void ttcan_prog_trigger_mem(struct ttcan_controller *ttcan, void *tmc_shadow)
+void ttcan_prog_trigger_mem(struct mttcan_priv *priv, void *tmc_shadow)
 {
 	int idx;
-	void __iomem *filter_addr = ttcan->mram_vbase +
-			ttcan->mram_cfg[MRAM_TMC].off;
-	u32 list_size = ttcan->mram_cfg[MRAM_TMC].num;
+	void __iomem *filter_addr = priv->mram_vbase +
+			priv->mram_cfg[MRAM_TMC].off;
+	u32 list_size = priv->mram_cfg[MRAM_TMC].num;
 
 	for (idx = 0; idx < list_size; idx++) {
 		u32 offset = idx * TRIG_ELEM_SIZE;
@@ -330,14 +330,14 @@ void ttcan_prog_trigger_mem(struct ttcan_controller *ttcan, void *tmc_shadow)
 	}
 }
 
-int ttcan_set_trigger_mem(struct ttcan_controller *ttcan, void *tmc_shadow,
+int ttcan_set_trigger_mem(struct mttcan_priv *priv, void *tmc_shadow,
 				int trig_index, u16 time_mark, u16 cycle_code,
 				u8 tmin, u8 tmex, u16 trig_type, u8 filter_type,
 				u8 mesg_num)
 {
 	struct mttcan_trig_mem_element trig_elem;
-	void __iomem *trig_mem_addr = ttcan->mram_vbase +
-					ttcan->mram_cfg[MRAM_TMC].off;
+	void __iomem *trig_mem_addr = priv->mram_vbase +
+					priv->mram_cfg[MRAM_TMC].off;
 	u32 idx = trig_index * TRIG_ELEM_SIZE;
 
 	if (trig_index > 63) {
@@ -376,49 +376,49 @@ int ttcan_set_trigger_mem(struct ttcan_controller *ttcan, void *tmc_shadow,
 	return 0;
 }
 
-int ttcan_mesg_ram_config(struct ttcan_controller *ttcan,
+int ttcan_mesg_ram_config(struct mttcan_priv *priv,
 	u32 *arr, u32 *tx_conf, u32 *rx_conf)
 {
 
-	ttcan->mram_cfg[MRAM_SIDF].off = arr[0];
-	ttcan->mram_cfg[MRAM_SIDF].num = arr[1];
+	priv->mram_cfg[MRAM_SIDF].off = arr[0];
+	priv->mram_cfg[MRAM_SIDF].num = arr[1];
 
-	ttcan->mram_cfg[MRAM_XIDF].off = ttcan->mram_cfg[MRAM_SIDF].off +
-			ttcan->mram_cfg[MRAM_SIDF].num * SIDF_ELEM_SIZE;
-	ttcan->mram_cfg[MRAM_XIDF].num = arr[2];
+	priv->mram_cfg[MRAM_XIDF].off = priv->mram_cfg[MRAM_SIDF].off +
+			priv->mram_cfg[MRAM_SIDF].num * SIDF_ELEM_SIZE;
+	priv->mram_cfg[MRAM_XIDF].num = arr[2];
 
-	ttcan->mram_cfg[MRAM_RXF0].off = ttcan->mram_cfg[MRAM_XIDF].off +
-			ttcan->mram_cfg[MRAM_XIDF].num * XIDF_ELEM_SIZE;
-	ttcan->mram_cfg[MRAM_RXF0].num = arr[3];
+	priv->mram_cfg[MRAM_RXF0].off = priv->mram_cfg[MRAM_XIDF].off +
+			priv->mram_cfg[MRAM_XIDF].num * XIDF_ELEM_SIZE;
+	priv->mram_cfg[MRAM_RXF0].num = arr[3];
 
-	ttcan->mram_cfg[MRAM_RXF1].off = ttcan->mram_cfg[MRAM_RXF0].off +
-			ttcan->mram_cfg[MRAM_RXF0].num * MAX_RXB_ELEM_SIZE;
-	ttcan->mram_cfg[MRAM_RXF1].num = arr[4];
+	priv->mram_cfg[MRAM_RXF1].off = priv->mram_cfg[MRAM_RXF0].off +
+			priv->mram_cfg[MRAM_RXF0].num * MAX_RXB_ELEM_SIZE;
+	priv->mram_cfg[MRAM_RXF1].num = arr[4];
 
-	ttcan->mram_cfg[MRAM_RXB].off = ttcan->mram_cfg[MRAM_RXF1].off +
-			ttcan->mram_cfg[MRAM_RXF1].num * MAX_RXB_ELEM_SIZE;
-	ttcan->mram_cfg[MRAM_RXB].num = arr[5];
+	priv->mram_cfg[MRAM_RXB].off = priv->mram_cfg[MRAM_RXF1].off +
+			priv->mram_cfg[MRAM_RXF1].num * MAX_RXB_ELEM_SIZE;
+	priv->mram_cfg[MRAM_RXB].num = arr[5];
 
-	ttcan->mram_cfg[MRAM_TXE].off = ttcan->mram_cfg[MRAM_RXB].off +
-			ttcan->mram_cfg[MRAM_RXB].num * MAX_RXB_ELEM_SIZE;
-	ttcan->mram_cfg[MRAM_TXE].num = arr[6];
+	priv->mram_cfg[MRAM_TXE].off = priv->mram_cfg[MRAM_RXB].off +
+			priv->mram_cfg[MRAM_RXB].num * MAX_RXB_ELEM_SIZE;
+	priv->mram_cfg[MRAM_TXE].num = arr[6];
 
-	ttcan->mram_cfg[MRAM_TXB].off = ttcan->mram_cfg[MRAM_TXE].off +
-			ttcan->mram_cfg[MRAM_TXE].num * TX_EVENT_FIFO_ELEM_SIZE;
-	ttcan->mram_cfg[MRAM_TXB].num = arr[7];
+	priv->mram_cfg[MRAM_TXB].off = priv->mram_cfg[MRAM_TXE].off +
+			priv->mram_cfg[MRAM_TXE].num * TX_EVENT_FIFO_ELEM_SIZE;
+	priv->mram_cfg[MRAM_TXB].num = arr[7];
 
-	ttcan->mram_cfg[MRAM_TMC].off = ttcan->mram_cfg[MRAM_TXB].off +
-			ttcan->mram_cfg[MRAM_TXB].num * MAX_TXB_ELEM_SIZE;
-	ttcan->mram_cfg[MRAM_TMC].num = arr[8];
+	priv->mram_cfg[MRAM_TMC].off = priv->mram_cfg[MRAM_TXB].off +
+			priv->mram_cfg[MRAM_TXB].num * MAX_TXB_ELEM_SIZE;
+	priv->mram_cfg[MRAM_TMC].num = arr[8];
 
-	if ((ttcan->mram_size <=
-		ttcan->mram_cfg[MRAM_TMC].off + ttcan->mram_cfg[MRAM_TMC].num *
-		       TRIG_ELEM_SIZE - ttcan->mram_cfg[MRAM_SIDF].off)) {
+	if ((priv->mram_size <=
+		priv->mram_cfg[MRAM_TMC].off + priv->mram_cfg[MRAM_TMC].num *
+		       TRIG_ELEM_SIZE - priv->mram_cfg[MRAM_SIDF].off)) {
 		pr_err("%s: Incorrect config for Message RAM\n", __func__);
 		return -EINVAL;
 	}
 
-	if ((tx_conf[0] + tx_conf[1] > ttcan->mram_cfg[MRAM_TXB].num)) {
+	if ((tx_conf[0] + tx_conf[1] > priv->mram_cfg[MRAM_TXB].num)) {
 		pr_err("%s: Incorrect tx-config in dt.\n", __func__);
 		return -EINVAL;
 	}
@@ -429,34 +429,34 @@ int ttcan_mesg_ram_config(struct ttcan_controller *ttcan,
 		return -EINVAL;
 	}
 
-	ttcan->tx_config.ded_buff_num = tx_conf[TX_CONF_TXB];
-	ttcan->tx_config.fifo_q_num = tx_conf[TX_CONF_TXQ];
-	ttcan->tx_config.flags = tx_conf[TX_CONF_QMODE];
-	ttcan->e_size.tx_buffer = TXB_ELEM_HEADER_SIZE + tx_conf[TX_CONF_BSIZE];
-	ttcan->tx_config.dfs = get_dfs(tx_conf[TX_CONF_BSIZE]);
-	ttcan->rx_config.rxb_dsize = rx_conf[RX_CONF_RXB];
-	ttcan->rx_config.rxq0_dsize = rx_conf[RX_CONF_RXF0];
-	ttcan->rx_config.rxq1_dsize = rx_conf[RX_CONF_RXF1];
+	priv->tx_config.ded_buff_num = tx_conf[TX_CONF_TXB];
+	priv->tx_config.fifo_q_num = tx_conf[TX_CONF_TXQ];
+	priv->tx_config.flags = tx_conf[TX_CONF_QMODE];
+	priv->e_size.tx_buffer = TXB_ELEM_HEADER_SIZE + tx_conf[TX_CONF_BSIZE];
+	priv->tx_config.dfs = get_dfs(tx_conf[TX_CONF_BSIZE]);
+	priv->rx_config.rxb_dsize = rx_conf[RX_CONF_RXB];
+	priv->rx_config.rxq0_dsize = rx_conf[RX_CONF_RXF0];
+	priv->rx_config.rxq1_dsize = rx_conf[RX_CONF_RXF1];
 
 	pr_info("\t Message RAM Configuration\n"
 		"\t| base addr   |0x%08zx|\n\t| sidfc_flssa |0x%08x|\n\t| xidfc_flesa |0x%08x|\n"
 		"\t| rxf0c_f0sa  |0x%08x|\n\t| rxf1c_f1sa  |0x%08x|\n\t| rxbc_rbsa   |0x%08x|\n"
 		"\t| txefc_efsa  |0x%08x|\n\t| txbc_tbsa   |0x%08x|\n\t| tmc_tmsa    |0x%08x|\n"
 		"\t| mram size   |0x%08x|\n",
-		ttcan->mram_base, ttcan->mram_cfg[MRAM_SIDF].off,
-		ttcan->mram_cfg[MRAM_XIDF].off, ttcan->mram_cfg[MRAM_RXF0].off,
-		ttcan->mram_cfg[MRAM_RXF1].off, ttcan->mram_cfg[MRAM_RXB].off,
-		ttcan->mram_cfg[MRAM_TXE].off, ttcan->mram_cfg[MRAM_TXB].off,
-		ttcan->mram_cfg[MRAM_TMC].off, ttcan->mram_size);
+		priv->mram_base, priv->mram_cfg[MRAM_SIDF].off,
+		priv->mram_cfg[MRAM_XIDF].off, priv->mram_cfg[MRAM_RXF0].off,
+		priv->mram_cfg[MRAM_RXF1].off, priv->mram_cfg[MRAM_RXB].off,
+		priv->mram_cfg[MRAM_TXE].off, priv->mram_cfg[MRAM_TXB].off,
+		priv->mram_cfg[MRAM_TMC].off, priv->mram_size);
 	return 0;
 }
 
-void ttcan_mesg_ram_init(struct ttcan_controller *ttcan)
+void ttcan_mesg_ram_init(struct mttcan_priv *priv)
 {
 	u32 offset;
 
-	for (offset = 0; offset < ttcan->mram_size;
+	for (offset = 0; offset < priv->mram_size;
 	     offset += CAN_WORD_IN_BYTES) {
-		writel(0, ttcan->mram_vbase + offset);
+		writel(0, priv->mram_vbase + offset);
 	}
 }
