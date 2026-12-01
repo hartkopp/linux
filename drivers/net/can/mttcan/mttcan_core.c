@@ -4,7 +4,7 @@
 #include <linux/math64.h>
 #include <linux/platform_device.h>
 
-#include "../include/m_ttcan.h"
+#include "mttcan.h"
 
 #define CAN_MSG_FLUSH_TIMEOUT	100
 static void mttcan_start(struct net_device *dev);

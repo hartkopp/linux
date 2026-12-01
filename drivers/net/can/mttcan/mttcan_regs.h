@@ -3,8 +3,8 @@
  * Copyright (c) 2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  */
 
-#ifndef M_TTCAN_REGDEF_H_
-#define M_TTCAN_REGDEF_H_
+#ifndef _MTTCAN_REGS_H
+#define _MTTCAN_REGS_H
 
 #define ADR_MTTCAN_CREL   0x00
 
@@ -855,4 +855,4 @@ struct mttcan_trig_mem_element {
 #define TX_BUF_DLC_SHIFT 16
 #define TX_BUF_DLC_MASK  (0xF << TX_BUF_DLC_SHIFT)
 
-#endif /* M_TTCAN_REGDEF_H_ */
+#endif /* _MTTCAN_REGS_H */

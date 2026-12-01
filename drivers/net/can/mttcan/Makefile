@@ -3,6 +3,5 @@
 
 obj-$(CONFIG_CAN_MTTCAN) += mttcan.o
 
-mttcan-y = native/m_ttcan_linux.o native/m_ttcan_sys.o hal/m_ttcan.o
-mttcan-y += hal/m_ttcan_intr.o hal/m_ttcan_list.o hal/m_ttcan_ram.o
-mttcan-y += hal/m_ttcan_tt.o
+mttcan-y := mttcan_core.o mttcan_sysfs.o mttcan_hw.o mttcan_intr.o \
+	    mttcan_list.o mttcan_mram.o mttcan_tt.o

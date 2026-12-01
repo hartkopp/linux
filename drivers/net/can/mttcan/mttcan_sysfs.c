@@ -5,7 +5,7 @@
 
 #include <linux/nospec.h>
 
-#include "../include/m_ttcan.h"
+#include "mttcan.h"
 
 static int mttcan_check_fec_validity(struct mttcan_priv *priv,
 				     unsigned int fec);

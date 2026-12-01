@@ -3,7 +3,7 @@
  * Copyright (c) 2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  */
 
-#include "../include/m_ttcan.h"
+#include "mttcan.h"
 
 /* TT Reference Message Config */
 #define TTRMC_REF_PAYLOAD	(0x1 << 31)
