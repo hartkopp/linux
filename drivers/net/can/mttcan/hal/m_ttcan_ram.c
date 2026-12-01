@@ -439,7 +439,7 @@ int ttcan_mesg_ram_config(struct ttcan_controller *ttcan,
 	ttcan->rx_config.rxq1_dsize = rx_conf[RX_CONF_RXF1];
 
 	pr_info("\t Message RAM Configuration\n"
-		"\t| base addr   |0x%08lx|\n\t| sidfc_flssa |0x%08x|\n\t| xidfc_flesa |0x%08x|\n"
+		"\t| base addr   |0x%08zx|\n\t| sidfc_flssa |0x%08x|\n\t| xidfc_flesa |0x%08x|\n"
 		"\t| rxf0c_f0sa  |0x%08x|\n\t| rxf1c_f1sa  |0x%08x|\n\t| rxbc_rbsa   |0x%08x|\n"
 		"\t| txefc_efsa  |0x%08x|\n\t| txbc_tbsa   |0x%08x|\n\t| tmc_tmsa    |0x%08x|\n"
 		"\t| mram size   |0x%08x|\n",

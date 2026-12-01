@@ -1,26 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // SPDX-FileCopyrightText: Copyright (c) 2022-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
-#include "../include/m_ttcan.h"
+#include <clocksource/arm_arch_timer.h>
+#include <linux/math64.h>
 #include <linux/platform_device.h>
+
+#include "../include/m_ttcan.h"
 
 #define CAN_MSG_FLUSH_TIMEOUT	100
 static void mttcan_start(struct net_device *dev);
-
-/* We are reading cntvct_el0 for TSC time. We are not issuing ISB
- * before reading the counter as by the time CAN irq comes and
- * CAN softirq is executed, we would have lot of instruction executed.
- * And we only wants to ensure that counter is read after CAN HW
- * captures the timestamp and not before.
- */
-static inline u64 _arch_counter_get_cntvct(void)
-{
-	u64 cval;
-
-	asm volatile("mrs %0, cntvct_el0" : "=r" (cval));
-
-	return cval;
-}
 
 static u64 mttcan_extend_timestamp(u16 captured, u64 tsc, u32 shift)
 {
@@ -304,7 +292,7 @@ static void mttcan_rx_hwtstamp(struct mttcan_priv *priv,
 		/* Read the current TSC and calculate the MSB of captured
 		 * CAN TSC timestamp. Finally convert it to nsec.
 		 */
-		tsc = _arch_counter_get_cntvct();
+		tsc = arch_timer_read_counter();
 		extended_tsc = mttcan_extend_timestamp(msg->tstamp, tsc,
 						       TSC_REF_CLK_SHIFT);
 		ns = extended_tsc << 5;
@@ -1410,9 +1398,9 @@ static void mttcan_init_cyclecounter(struct mttcan_priv *priv)
 		priv->cc.mult = ((u64)NSEC_PER_SEC * 512) /
 			TSC_REF_CLK_RATE;
 	} else {
-		priv->cc.mult = ((u64)NSEC_PER_SEC *
-				priv->ttcan->ts_prescalar) /
-			priv->ttcan->bt_config.nominal.bitrate;
+		priv->cc.mult = div_u64((u64)NSEC_PER_SEC *
+					priv->ttcan->ts_prescalar,
+					priv->ttcan->bt_config.nominal.bitrate);
 	}
 }
 
