@@ -58,6 +58,17 @@
 	reset-names = "mcu_rst", "hold_boot";
 };
 
+/* the HSE is owned by the secure world - keep the default FDCAN clock */
+&m_can1 {
+	/delete-property/ assigned-clocks;
+	/delete-property/ assigned-clock-parents;
+};
+
+&m_can2 {
+	/delete-property/ assigned-clocks;
+	/delete-property/ assigned-clock-parents;
+};
+
 &mdma1 {
 	resets = <&scmi_reset RST_SCMI_MDMA>;
 };

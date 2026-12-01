@@ -32,11 +32,17 @@
  * FDCAN2: PB13 (TX) -> CN2 pin 36, PB12 (RX) -> CN2 pin 10 (shared with USART3)
  *
  * I2C5 and USART3 are disabled in stm32mp15xx-dkx.dtsi, so there is no conflict.
+ *
+ * The FDCAN kernel clock is switched to the 24 MHz HSE oscillator. The default
+ * PLL4R (74.25 MHz) does not allow exact CAN bitrates (e.g. 498322 bit/s
+ * instead of 500 kbit/s).
  */
 &m_can1 {
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&m_can1_pins_b>;
 	pinctrl-1 = <&m_can1_sleep_pins_b>;
+	assigned-clocks = <&rcc FDCAN_K>;
+	assigned-clock-parents = <&rcc CK_HSE>;
 	status = "okay";
 };
 
@@ -44,5 +50,7 @@
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&m_can2_pins_b>;
 	pinctrl-1 = <&m_can2_sleep_pins_b>;
+	assigned-clocks = <&rcc FDCAN_K>;
+	assigned-clock-parents = <&rcc CK_HSE>;
 	status = "okay";
 };
