@@ -142,27 +142,28 @@ static int mttcan_hw_reinit(const struct mttcan_priv *priv)
 	return err;
 }
 
+/* same limits as the M_CAN driver (register field + 1) */
 static const struct can_bittiming_const mttcan_normal_bittiming_const = {
 	.name = KBUILD_MODNAME,
 	.tseg1_min = 2,		/* Time segment 1 = prop_seg + phase_seg1 */
-	.tseg1_max = 255,
-	.tseg2_min = 0,		/* Time segment 2 = phase_seg2 */
-	.tseg2_max = 127,
-	.sjw_max = 127,
+	.tseg1_max = 256,
+	.tseg2_min = 2,		/* Time segment 2 = phase_seg2 */
+	.tseg2_max = 128,
+	.sjw_max = 128,
 	.brp_min = 1,
-	.brp_max = 511,
+	.brp_max = 512,
 	.brp_inc = 1,
 };
 
 static const struct can_bittiming_const mttcan_data_bittiming_const = {
 	.name = KBUILD_MODNAME,
 	.tseg1_min = 1,		/* Time segment 1 = prop_seg + phase_seg1 */
-	.tseg1_max = 31,
-	.tseg2_min = 0,		/* Time segment 2 = phase_seg2 */
-	.tseg2_max = 15,
-	.sjw_max = 15,
+	.tseg1_max = 32,
+	.tseg2_min = 1,		/* Time segment 2 = phase_seg2 */
+	.tseg2_max = 16,
+	.sjw_max = 16,
 	.brp_min = 1,
-	.brp_max = 15,
+	.brp_max = 32,
 	.brp_inc = 1,
 };
 
