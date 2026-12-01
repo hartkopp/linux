@@ -1070,6 +1070,27 @@ static void mttcan_timer_cb(struct timer_list *timer)
 			jiffies + (msecs_to_jiffies(MTTCAN_HWTS_ROLLOVER)));
 }
 
+/* Free the echo skbs of all pending transmissions. Used when the Tx state of
+ * the controller is reset (CCCR.CCE resets TXBRP/TXFQS/TXBTO/TXBCF), e.g. when
+ * restarting the controller after bus-off.
+ */
+static void mttcan_flush_echo_skb(struct net_device *dev)
+{
+	struct mttcan_priv *priv = netdev_priv(dev);
+	int i;
+
+	for (i = 0; i < priv->can.echo_skb_max; i++) {
+		if (priv->can.echo_skb[i]) {
+			can_free_echo_skb(dev, i, NULL);
+			dev->stats.tx_dropped++;
+			dev->stats.tx_aborted_errors++;
+		}
+	}
+
+	priv->ttcan->tx_object = 0;
+	priv->ttcan->tx_obj_cancelled = 0;
+}
+
 static void mttcan_bus_off_restart(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
@@ -1097,6 +1118,10 @@ restart:
 	netdev_dbg(dev, "restarted\n");
 	priv->can.can_stats.restarts++;
 
+	/* mttcan_start() resets the Tx FIFO/buffer state of the controller:
+	 * the frames pending at bus-off are discarded
+	 */
+	mttcan_flush_echo_skb(dev);
 	mttcan_start(dev);
 	netif_start_queue(dev);
 	netif_carrier_on(dev);
