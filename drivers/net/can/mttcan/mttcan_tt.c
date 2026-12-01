@@ -34,12 +34,12 @@ enum time_master_info {
 	TM_SLAVE,
 };
 
-inline void ttcan_clean_tt_intr(struct ttcan_controller *ttcan)
+inline void ttcan_clean_tt_intr(struct mttcan_priv *priv)
 {
-	ttcan_write32(ttcan, ADR_MTTCAN_TTIR, 0xFFFFFFFF);
+	ttcan_write32(priv, ADR_MTTCAN_TTIR, 0xFFFFFFFF);
 }
 
-void ttcan_set_ref_mesg(struct ttcan_controller *ttcan,
+void ttcan_set_ref_mesg(struct mttcan_priv *priv,
 	u32 id, u32 rmps, u32 xtd)
 {
 	u32 rid;
@@ -53,10 +53,10 @@ void ttcan_set_ref_mesg(struct ttcan_controller *ttcan,
 		rid = ((id & 0x7FF) << TTRMC_STD_ID_SHIFT);
 	ttrmc |= (rid << MTT_TTRMC_RID_SHIFT) & MTT_TTRMC_RID_MASK;
 
-	ttcan_write32(ttcan, ADR_MTTCAN_TTRMC, ttrmc);
+	ttcan_write32(priv, ADR_MTTCAN_TTRMC, ttrmc);
 }
 
-void ttcan_set_tt_config(struct ttcan_controller *ttcan, u32 evtp,
+void ttcan_set_tt_config(struct mttcan_priv *priv, u32 evtp,
 	u32 ecc, u32 egtf, u32 awl, u32 eecs,
 	u32 irto, u32 ldsdl, u32 tm, u32 gen, u32 om)
 {
@@ -74,42 +74,42 @@ void ttcan_set_tt_config(struct ttcan_controller *ttcan, u32 evtp,
 	ttocf |= (gen << MTT_TTOCF_GEN_SHIFT) & MTT_TTOCF_GEN_MASK;
 	ttocf |= (om << MTT_TTOCF_OM_SHIFT) & MTT_TTOCF_OM_MASK;
 
-	ttcan_write32(ttcan, ADR_MTTCAN_TTOCF, ttocf);
+	ttcan_write32(priv, ADR_MTTCAN_TTOCF, ttocf);
 }
 
-inline u32 ttcan_get_ttocf(struct ttcan_controller *ttcan)
+inline u32 ttcan_get_ttocf(struct mttcan_priv *priv)
 {
-	return ttcan_read32(ttcan, ADR_MTTCAN_TTOCF);
+	return ttcan_read32(priv, ADR_MTTCAN_TTOCF);
 }
 
-inline void ttcan_set_tttmc(struct ttcan_controller *ttcan, u32 value)
+inline void ttcan_set_tttmc(struct mttcan_priv *priv, u32 value)
 {
-	ttcan_write32(ttcan, ADR_MTTCAN_TTTMC, value);
+	ttcan_write32(priv, ADR_MTTCAN_TTTMC, value);
 }
 
-inline u32 ttcan_get_tttmc(struct ttcan_controller *ttcan)
+inline u32 ttcan_get_tttmc(struct mttcan_priv *priv)
 {
-	return ttcan_read32(ttcan, ADR_MTTCAN_TTTMC);
+	return ttcan_read32(priv, ADR_MTTCAN_TTTMC);
 }
 
-inline void ttcan_set_txbar(struct ttcan_controller *ttcan, u32 value)
+inline void ttcan_set_txbar(struct mttcan_priv *priv, u32 value)
 {
-	ttcan_write32(ttcan, ADR_MTTCAN_TXBAR, value);
+	ttcan_write32(priv, ADR_MTTCAN_TXBAR, value);
 }
 
-inline u32 ttcan_get_ttmlm(struct ttcan_controller *ttcan)
+inline u32 ttcan_get_ttmlm(struct mttcan_priv *priv)
 {
-	return ttcan_read32(ttcan, ADR_MTTCAN_TTMLM);
+	return ttcan_read32(priv, ADR_MTTCAN_TTMLM);
 }
 
-inline u32 ttcan_get_cccr(struct ttcan_controller *ttcan)
+inline u32 ttcan_get_cccr(struct mttcan_priv *priv)
 {
-	return ttcan_read32(ttcan, ADR_MTTCAN_CCCR);
+	return ttcan_read32(priv, ADR_MTTCAN_CCCR);
 }
 
-inline u32 ttcan_get_ttost(struct ttcan_controller *ttcan)
+inline u32 ttcan_get_ttost(struct mttcan_priv *priv)
 {
-	return ttcan_read32(ttcan, ADR_MTTCAN_TTOST);
+	return ttcan_read32(priv, ADR_MTTCAN_TTOST);
 }
 
 static bool validate_matrix_cyc_cnt(u32 cyc_num)
@@ -119,7 +119,7 @@ static bool validate_matrix_cyc_cnt(u32 cyc_num)
 	return true;
 }
 
-int ttcan_set_matrix_limits(struct ttcan_controller *ttcan,
+int ttcan_set_matrix_limits(struct mttcan_priv *priv,
 			    u32 entt, u32 txew, u32 css, u32 ccm)
 {
 	u32 ttmlm = 0;
@@ -134,17 +134,17 @@ int ttcan_set_matrix_limits(struct ttcan_controller *ttcan,
 	ttmlm |= (css << MTT_TTMLM_CSS_SHIFT) & MTT_TTMLM_CSS_MASK;
 	ttmlm |= (ccm << MTT_TTMLM_CCM_SHIFT) & MTT_TTMLM_CCM_MASK;
 
-	ttcan_write32(ttcan, ADR_MTTCAN_TTMLM, ttmlm);
+	ttcan_write32(priv, ADR_MTTCAN_TTMLM, ttmlm);
 
 	return 0;
 }
 
 #define MTTCAN_TT_TIMEOUT 1000
-int ttcan_set_tur_config(struct ttcan_controller *ttcan, u16 denominator,
+int ttcan_set_tur_config(struct mttcan_priv *priv, u16 denominator,
 			 u16 numerator, int local_timing_enable)
 {
 	int timeout = MTTCAN_TT_TIMEOUT;
-	u32 turcf = ttcan_read32(ttcan, ADR_MTTCAN_TURCF);
+	u32 turcf = ttcan_read32(priv, ADR_MTTCAN_TURCF);
 
 	if (!denominator && local_timing_enable) {
 		pr_err("%s: Invalid Denominator value\n", __func__);
@@ -153,7 +153,7 @@ int ttcan_set_tur_config(struct ttcan_controller *ttcan, u16 denominator,
 
 	if (turcf & MTT_TURCF_ELT_MASK) {
 		turcf &= ~(MTT_TURCF_ELT_MASK);
-		ttcan_write32(ttcan, ADR_MTTCAN_TURCF, turcf);
+		ttcan_write32(priv, ADR_MTTCAN_TURCF, turcf);
 	}
 
 	if (!local_timing_enable)
@@ -163,7 +163,7 @@ int ttcan_set_tur_config(struct ttcan_controller *ttcan, u16 denominator,
 		while ((turcf & MTT_TURCF_ELT_MASK) && timeout) {
 			udelay(1);
 			timeout--;
-			turcf = ttcan_read32(ttcan, ADR_MTTCAN_TURCF);
+			turcf = ttcan_read32(priv, ADR_MTTCAN_TURCF);
 		}
 		if (!timeout) {
 			pr_err("%s: TURCF access is locked\n", __func__);
@@ -179,16 +179,16 @@ int ttcan_set_tur_config(struct ttcan_controller *ttcan, u16 denominator,
 	turcf |= (denominator << MTT_TURCF_DC_SHIFT) & MTT_TURCF_DC_MASK;
 	turcf |= MTT_TURCF_ELT_MASK;
 
-	ttcan_write32(ttcan, ADR_MTTCAN_TURCF, turcf);
+	ttcan_write32(priv, ADR_MTTCAN_TURCF, turcf);
 
 	return 0;
 }
 
-void ttcan_set_trigger_mem_conf(struct ttcan_controller *ttcan)
+void ttcan_set_trigger_mem_conf(struct mttcan_priv *priv)
 {
 	u32 tttmc = 0;
-	u32 rel_start_addr = ttcan->mram_cfg[MRAM_TMC].off >> 2;
-	u8 elem_num = ttcan->mram_cfg[MRAM_TMC].num;
+	u32 rel_start_addr = priv->mram_cfg[MRAM_TMC].off >> 2;
+	u8 elem_num = priv->mram_cfg[MRAM_TMC].num;
 
 	if (elem_num > 64)
 		elem_num = 64;
@@ -197,5 +197,5 @@ void ttcan_set_trigger_mem_conf(struct ttcan_controller *ttcan)
 	tttmc |= (rel_start_addr << MTT_TTTMC_TMSA_SHIFT) &
 		MTT_TTTMC_TMSA_MASK;
 
-	ttcan_write32(ttcan, ADR_MTTCAN_TTTMC, tttmc);
+	ttcan_write32(priv, ADR_MTTCAN_TTTMC, tttmc);
 }
