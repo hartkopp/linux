@@ -51,7 +51,11 @@ void ttcan_set_intrpts(struct ttcan_controller *ttcan, int enable)
 		ttcan_write32(ttcan, ADR_MTTCAN_IE, ttcan->intr_enable_reg);
 		ttcan_write32(ttcan, ADR_MTTCAN_TTIE,
 			ttcan->intr_tt_enable_reg);
-		ttcan_write32(ttcan, ADR_MTTCAN_ILE, 0x1);
+		/* TT interrupts on interrupt line 1 if available */
+		ttcan_write32(ttcan, ADR_MTTCAN_TTILS,
+			      ttcan->tt_irq_line1 ? ttcan->intr_tt_enable_reg : 0);
+		ttcan_write32(ttcan, ADR_MTTCAN_ILE,
+			      ttcan->tt_irq_line1 ? 0x3 : 0x1);
 	} else {
 		ttcan_write32(ttcan, ADR_MTTCAN_IE, 0);
 		ttcan_write32(ttcan, ADR_MTTCAN_TTIE, 0);
