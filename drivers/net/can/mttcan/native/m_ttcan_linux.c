@@ -982,11 +982,7 @@ static int mttcan_do_set_bittiming(struct net_device *dev)
 	int err = 0;
 	struct mttcan_priv *priv = netdev_priv(dev);
 	const struct can_bittiming *bt = &priv->can.bittiming;
-#if defined(NV_CAN_PRIV_STRUCT_HAS_STRUCT_DATA_BITTIMING_PARAMS) /* Linux v6.16 */
 	const struct can_bittiming *dbt = &priv->can.fd.data_bittiming;
-#else
-	const struct can_bittiming *dbt = &priv->can.data_bittiming;
-#endif
 
 	memcpy(&priv->ttcan->bt_config.nominal, bt,
 		sizeof(struct can_bittiming));
@@ -1183,11 +1179,7 @@ static struct net_device *alloc_mttcan_dev(void)
 
 	priv->dev = dev;
 	priv->can.bittiming_const = &mttcan_normal_bittiming_const;
-#if defined(NV_CAN_PRIV_STRUCT_HAS_STRUCT_DATA_BITTIMING_PARAMS) /* Linux v6.16 */
 	priv->can.fd.data_bittiming_const = &mttcan_data_bittiming_const;
-#else
-	priv->can.data_bittiming_const = &mttcan_data_bittiming_const;
-#endif
 	priv->can.do_set_bittiming = mttcan_do_set_bittiming;
 	priv->can.do_set_mode = mttcan_set_mode;
 	priv->can.do_get_berr_counter = mttcan_get_berr_counter;
@@ -1195,11 +1187,7 @@ static struct net_device *alloc_mttcan_dev(void)
 	    CAN_CTRLMODE_LISTENONLY | CAN_CTRLMODE_FD | CAN_CTRLMODE_FD_NON_ISO
 	    | CAN_CTRLMODE_BERR_REPORTING | CAN_CTRLMODE_ONE_SHOT;
 
-#if defined(NV_NETIF_NAPI_ADD_WEIGHT_PRESENT) /* Linux v6.1 */
 	netif_napi_add_weight(dev, &priv->napi, mttcan_poll_ir, MTT_CAN_NAPI_WEIGHT);
-#else
-	netif_napi_add(dev, &priv->napi, mttcan_poll_ir, MTT_CAN_NAPI_WEIGHT);
-#endif
 
 	return dev;
 }
@@ -1912,11 +1900,7 @@ static int mttcan_remove(struct platform_device *pdev)
 
 	dev_info(&dev->dev, "%s\n", __func__);
 
-#if defined(NV_TIMER_DELETE_PRESENT) /* Linux v6.15 */
 	timer_delete_sync(&priv->timer);
-#else
-	del_timer_sync(&priv->timer);
-#endif
 	mttcan_delete_sys_files(&dev->dev);
 	unregister_mttcan_dev(dev);
 	mttcan_unprepare_clock(priv);
@@ -1990,17 +1974,10 @@ static int mttcan_resume(struct platform_device *pdev)
 }
 #endif
 
-#if defined(NV_PLATFORM_DRIVER_STRUCT_REMOVE_RETURNS_VOID) /* Linux v6.11 */
 static void mttcan_remove_wrapper(struct platform_device *pdev)
 {
 	mttcan_remove(pdev);
 }
-#else
-static int mttcan_remove_wrapper(struct platform_device *pdev)
-{
-	return mttcan_remove(pdev);
-}
-#endif
 
 static struct platform_driver mttcan_plat_driver = {
 	.driver = {
