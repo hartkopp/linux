@@ -49,6 +49,13 @@
 #define MTT_MAX_RX_CONF		3
 
 #define MTTCAN_HWTS_ROLLOVER	250
+
+/* TT interrupts (TTIR/TTIE bits 0..18) */
+#define MTTCAN_TTIR_NUM		19
+/* GTD, GTE, TXU, TXO, SE1, SE2, ELC, IWT, WT, AW, CER */
+#define MTTCAN_TTIR_ERRORS	0x7FF00
+/* errors + start of basic/matrix cycle, start of gap, global time wrap */
+#define MTTCAN_TTIE_DEFAULT	(MTTCAN_TTIR_ERRORS | 0x8B)
 /* block period in ms */
 #define TX_BLOCK_PERIOD		200
 
@@ -76,6 +83,8 @@ struct mttcan_priv {
 	u32 irq_flags;
 	u32 irq_ttflags;
 	int tt_intrs;
+	int tt_irq;
+	u32 tt_irq_count[MTTCAN_TTIR_NUM];
 	int tt_param[2];
 	u32 mram_param[MTT_CAN_MAX_MRAM_ELEMS];
 	u32 tx_conf[MTT_MAX_TX_CONF]; /*<txb, txq, txq_mode, txb_dsize>*/
@@ -340,6 +349,7 @@ struct ttcan_controller {
 	u32 tt_mem_elements;
 	u32 tdc;
 	u32 tdc_offset;
+	bool tt_irq_line1;	/* TT interrupts routed to interrupt line 1 */
 	unsigned long tx_object;
 	unsigned long tx_obj_cancelled;
 };
