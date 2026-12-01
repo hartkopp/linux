@@ -3,11 +3,9 @@
  * Copyright (c) 2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  */
 
-#include "../include/m_ttcan.h"
+#include <linux/nospec.h>
 
-#define spec_bar()	asm volatile(ALTERNATIVE("dsb nsh\nisb\n",		\
-						 SB_BARRIER_INSN"nop\n",	\
-						 ARM64_HAS_SB))
+#include "../include/m_ttcan.h"
 
 static int mttcan_check_fec_validity(struct mttcan_priv *priv,
 				     unsigned int fec);
@@ -246,15 +244,13 @@ static ssize_t store_std_fltr(struct device *dev,
 			return -EINVAL;
 		}
 
-		/* array access based on user provided index/data */
-		spec_bar();
+		/* array access based on user provided index */
+		idx = array_index_nospec(idx, cur_filter_size + 1);
 		ttcan_set_std_id_filter(priv->ttcan, priv->std_shadow,
 			idx, (u8)sft, (u8)sfec, sfid1, sfid2);
 		if (idx == cur_filter_size)
 			priv->ttcan->fltr_config.std_fltr_size++;
 	} else {
-		/* array access based on user provided index/data */
-		spec_bar();
 		ttcan_set_std_id_filter(priv->ttcan, priv->std_shadow,
 			cur_filter_size, (u8) sft, (u8)sfec, sfid1, sfid2);
 			priv->ttcan->fltr_config.std_fltr_size++;
@@ -311,15 +307,13 @@ static ssize_t store_xtd_fltr(struct device *dev,
 			return -EINVAL;
 		}
 
-		/* array access based on user provided index/data */
-		spec_bar();
+		/* array access based on user provided index */
+		idx = array_index_nospec(idx, cur_filter_size + 1);
 		ttcan_set_xtd_id_filter(priv->ttcan, priv->xtd_shadow,
 			idx, (u8) eft, (u8) efec, efid1, efid2);
 		if (idx == cur_filter_size)
 			priv->ttcan->fltr_config.xtd_fltr_size++;
 	} else {
-		/* array access based on user provided index/data */
-		spec_bar();
 		ttcan_set_xtd_id_filter(priv->ttcan, priv->xtd_shadow,
 			cur_filter_size, (u8) eft, (u8) efec, efid1, efid2);
 		priv->ttcan->fltr_config.xtd_fltr_size++;
@@ -640,16 +634,14 @@ static ssize_t store_trigger_mem(struct device *dev,
 			return -EINVAL;
 		}
 
-		/* array access based on user provided index/data */
-		spec_bar();
+		/* array access based on user provided index */
+		idx = array_index_nospec(idx, cur + 1);
 		ttcan_set_trigger_mem(priv->ttcan, priv->tmc_shadow, idx, tm,
 			cc, tmin, tmex, type, ftype, mnr);
 
 		if (idx == cur)
 			priv->ttcan->tt_mem_elements++;
 	} else {
-		/* array access based on user provided index/data */
-		spec_bar();
 		ttcan_set_trigger_mem(priv->ttcan,  priv->tmc_shadow, cur, tm,
 			cc, tmin, tmex, type, ftype, mnr);
 		priv->ttcan->tt_mem_elements++;
