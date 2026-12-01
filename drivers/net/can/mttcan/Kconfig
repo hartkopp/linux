@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config CAN_MTTCAN
+	tristate "Bosch M_TTCAN support (NVIDIA mttcan driver, experimental)"
+	depends on OF && HAS_IOMEM
+	depends on ARCH_TEGRA || ARCH_STM32 || COMPILE_TEST
+	help
+	  Say Y here if you want support for the Bosch M_TTCAN CAN controller
+	  including its time-triggered CAN (TTCAN, ISO 11898-4) extension.
+
+	  This driver is based on the NVIDIA out-of-tree mttcan driver and is
+	  intended for experiments with the TTCAN features, e.g. on the
+	  FDCAN1 controller of the STM32MP15 SoC. For plain CAN/CAN FD
+	  operation of M_CAN based controllers use the M_CAN driver.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called mttcan.
