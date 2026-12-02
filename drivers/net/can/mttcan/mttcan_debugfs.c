@@ -541,8 +541,11 @@ static int mttcan_txbuf_write(struct mttcan_priv *priv, unsigned int idx,
 
 	if (cancel || clear) {
 		priv->txbuf_add &= ~BIT(idx);
-		if (clear)
+		if (clear) {
 			priv->txbuf_valid &= ~BIT(idx);
+			priv->txbuf_count[idx] = 0;
+			priv->txbuf_ts[idx] = 0;
+		}
 		if (running)
 			return mttcan_txbuf_cancel(priv, idx);
 		return 0;
