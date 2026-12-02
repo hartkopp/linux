@@ -626,6 +626,33 @@ static void mttcan_status_show(struct seq_file *m, struct mttcan_priv *priv)
 		   ttcan_read32(priv, ADR_MTTCAN_TXBCF));
 }
 
+/* ---- trigger memory ---- */
+
+/* Configured trigger element, and while running in a time-triggered mode
+ * the element in the message RAM, which contains the current message
+ * status count (MSC) maintained by the hardware.
+ */
+static void mttcan_trig_show(struct seq_file *m, struct mttcan_dfs_file *df)
+{
+	struct mttcan_priv *priv = df->priv;
+	void __iomem *addr;
+	u32 val[2];
+
+	mttcan_fields_show(m, df->desc, priv->trig[df->idx]);
+
+	if (!netif_running(priv->dev) || !mttcan_tt_mode(priv) ||
+	    df->idx >= priv->mram_cfg[MRAM_TMC].num)
+		return;
+
+	addr = priv->mram_vbase + priv->mram_cfg[MRAM_TMC].off +
+		df->idx * TRIG_ELEM_SIZE;
+	val[0] = readl(addr);
+	val[1] = readl(addr + CAN_WORD_IN_BYTES);
+
+	seq_puts(m, "ram: ");
+	mttcan_fields_show(m, df->desc, val);
+}
+
 /* ---- file operations ---- */
 
 static int mttcan_dfs_show(struct seq_file *m, void *unused)
@@ -661,7 +688,7 @@ static int mttcan_dfs_show(struct seq_file *m, void *unused)
 		mttcan_fields_show(m, df->desc, priv->xidf[df->idx]);
 		break;
 	case MTTCAN_DFS_TRIG:
-		mttcan_fields_show(m, df->desc, priv->trig[df->idx]);
+		mttcan_trig_show(m, df);
 		break;
 	case MTTCAN_DFS_TXBUF:
 		mttcan_txbuf_show(m, priv, df->idx);
