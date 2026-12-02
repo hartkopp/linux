@@ -3,7 +3,6 @@
  * Copyright (c) 2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  */
 
-
 #include <linux/iopoll.h>
 
 #include "mttcan.h"
