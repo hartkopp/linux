@@ -290,6 +290,9 @@ static int bcm_proc_show(struct seq_file *m, void *v)
 			seq_printf(m, "t2=%lld ",
 				   (long long)ktime_to_us(op->kt_ival2));
 
+		if (op->flags & TX_TIMER_FORWARD)
+			seq_puts(m, "fwd ");
+
 		seq_printf(m, "# sent %ld\n",
 			   atomic_long_read(&op->frames_abs));
 	}
@@ -510,7 +513,7 @@ static enum hrtimer_restart bcm_tx_timeout_handler(struct hrtimer *hrtimer)
 {
 	struct bcm_op *op = container_of(hrtimer, struct bcm_op, timer);
 	struct bcm_msg_head msg_head;
-	bool tx_ival1, tx_ival2;
+	bool tx_ival1, tx_ival2, forward;
 	ktime_t ival;
 
 	/* snapshot kt_ival1/kt_ival2/count under lock to avoid torn
@@ -519,6 +522,7 @@ static enum hrtimer_restart bcm_tx_timeout_handler(struct hrtimer *hrtimer)
 	spin_lock_bh(&op->bcm_tx_lock);
 	tx_ival1 = op->kt_ival1 && (op->count > 0);
 	tx_ival2 = !!op->kt_ival2;
+	forward = op->flags & TX_TIMER_FORWARD;
 	spin_unlock_bh(&op->bcm_tx_lock);
 
 	if (tx_ival1) {
@@ -558,15 +562,21 @@ static enum hrtimer_restart bcm_tx_timeout_handler(struct hrtimer *hrtimer)
 	if (!bcm_tx_get_ival(op, &ival))
 		return HRTIMER_NORESTART;
 
-	/* Advance the expiry from the previous expiry and not from the
-	 * current time: the latency of the timer callback and the time for
-	 * the transmission must not add up from period to period.
-	 * hrtimer_forward_now() always returns an expiry in the future: when
-	 * the callback is delayed by more than one interval (or the interval
-	 * is shorter than the timer resolution) the missed periods are
-	 * skipped instead of being sent as a burst.
-	 */
-	hrtimer_forward_now(hrtimer, ival);
+	if (forward) {
+		/* TX_TIMER_FORWARD: advance the expiry from the previous
+		 * expiry: the latency of the timer callback and the time for
+		 * the transmission do not add up from period to period.
+		 * hrtimer_forward_now() always returns an expiry in the
+		 * future: when the callback is delayed by more than one
+		 * interval (or the interval is shorter than the timer
+		 * resolution) the missed periods are skipped instead of being
+		 * sent as a burst.
+		 */
+		hrtimer_forward_now(hrtimer, ival);
+	} else {
+		/* the next expiry is relative to the current time */
+		hrtimer_set_expires(hrtimer, ktime_add(ktime_get(), ival));
+	}
 
 	return HRTIMER_RESTART;
 }
