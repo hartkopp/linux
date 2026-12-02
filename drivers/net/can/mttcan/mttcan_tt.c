@@ -3,199 +3,100 @@
  * Copyright (c) 2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  */
 
+
+#include <linux/iopoll.h>
+
 #include "mttcan.h"
 
-/* TT Reference Message Config */
-#define TTRMC_REF_PAYLOAD	(0x1 << 31)
-#define TTRMC_EXT_ID		(0x1 << 30)
-#define TTRMC_STD_ID_SHIFT	0x12
-
-/* TT Operation Config */
-
-#define TTOCF_MODE_0	0x3
-#define TTOCF_MODE_1	0x2
-#define TTCOF_MODE_2	0x1
-#define TTOCF_EVT_TRIG	0x0
-
-#define TTOCF_GAP		0x4
-#define TTOCF_POTENTIAL_TM	0x8
-#define TTOCF_LDSDL_SHIFT	0x5
-#define TTOCF_IRTO_SHIFT	0x8
-
-#define TTOCF_EXT_CLK_SYNC	0x8000
-#define TTOCF_AWL_SHIFT		0x10
-#define TTOCF_GBL_TIME_FLT	(0x1 << 24)
-#define TTOCF_CLK_CALIB		(0x1 << 25)
-#define TTOCF_EVT_POLARITY	(0x1 << 26)
-
-enum time_master_info {
-	TM_MASTER = 0,
-	TM_POTENTIAL,
-	TM_SLAVE,
-};
-
-inline void ttcan_clean_tt_intr(struct mttcan_priv *priv)
+/* Calculate TURCF for NTU = nominal CAN bit time (Level 1 requirement,
+ * also a sensible start for Level 0/2): NTU = CAN clock period * NC / DC
+ * with NC = 0x10000 + NCL (manual 2.3.52). DC is chosen as large as
+ * possible for the best accuracy of the drift compensation.
+ */
+static u32 mttcan_turcf_auto(struct mttcan_priv *priv)
 {
-	ttcan_write32(priv, ADR_MTTCAN_TTIR, 0xFFFFFFFF);
-}
+	const struct can_bittiming *bt = &priv->can.bittiming;
+	u32 ratio, dc, nc;
 
-void ttcan_set_ref_mesg(struct mttcan_priv *priv,
-	u32 id, u32 rmps, u32 xtd)
-{
-	u32 rid;
-	u32 ttrmc = (xtd << MTT_TTRMC_XTD_SHIFT) &
-		MTT_TTRMC_XTD_MASK;
-	ttrmc |= (rmps << MTT_TTRMC_RMPS_SHIFT) &
-		MTT_TTRMC_RMPS_MASK;
-	if (xtd)
-		rid = (id & 0x1FFFFFFF);
-	else
-		rid = ((id & 0x7FF) << TTRMC_STD_ID_SHIFT);
-	ttrmc |= (rid << MTT_TTRMC_RID_SHIFT) & MTT_TTRMC_RID_MASK;
-
-	ttcan_write32(priv, ADR_MTTCAN_TTRMC, ttrmc);
-}
-
-void ttcan_set_tt_config(struct mttcan_priv *priv, u32 evtp,
-	u32 ecc, u32 egtf, u32 awl, u32 eecs,
-	u32 irto, u32 ldsdl, u32 tm, u32 gen, u32 om)
-{
-	u32 ttocf = 0;
-
-	ttocf = (evtp << MTT_TTOCF_EVTP_SHIFT) & MTT_TTOCF_EVTP_MASK;
-	ttocf |= (ecc << MTT_TTOCF_ECC_SHIFT) & MTT_TTOCF_ECC_MASK;
-	ttocf |= (egtf << MTT_TTOCF_EGTF_SHIFT) & MTT_TTOCF_EGTF_MASK;
-	ttocf |= (awl << MTT_TTOCF_AWL_SHIFT) & MTT_TTOCF_AWL_MASK;
-	ttocf |= (eecs << MTT_TTOCF_EECS_SHIFT) & MTT_TTOCF_EECS_MASK;
-	ttocf |= (irto << MTT_TTOCF_IRTO_SHIFT) & MTT_TTOCF_IRTO_MASK;
-	ttocf |= (ldsdl << MTT_TTOCF_LDSDL_SHIFT) &
-		MTT_TTOCF_LDSDL_MASK;
-	ttocf |= (tm << MTT_TTOCF_TM_SHIFT) & MTT_TTOCF_TM_MASK;
-	ttocf |= (gen << MTT_TTOCF_GEN_SHIFT) & MTT_TTOCF_GEN_MASK;
-	ttocf |= (om << MTT_TTOCF_OM_SHIFT) & MTT_TTOCF_OM_MASK;
-
-	ttcan_write32(priv, ADR_MTTCAN_TTOCF, ttocf);
-}
-
-inline u32 ttcan_get_ttocf(struct mttcan_priv *priv)
-{
-	return ttcan_read32(priv, ADR_MTTCAN_TTOCF);
-}
-
-inline void ttcan_set_tttmc(struct mttcan_priv *priv, u32 value)
-{
-	ttcan_write32(priv, ADR_MTTCAN_TTTMC, value);
-}
-
-inline u32 ttcan_get_tttmc(struct mttcan_priv *priv)
-{
-	return ttcan_read32(priv, ADR_MTTCAN_TTTMC);
-}
-
-inline void ttcan_set_txbar(struct mttcan_priv *priv, u32 value)
-{
-	ttcan_write32(priv, ADR_MTTCAN_TXBAR, value);
-}
-
-inline u32 ttcan_get_ttmlm(struct mttcan_priv *priv)
-{
-	return ttcan_read32(priv, ADR_MTTCAN_TTMLM);
-}
-
-inline u32 ttcan_get_cccr(struct mttcan_priv *priv)
-{
-	return ttcan_read32(priv, ADR_MTTCAN_CCCR);
-}
-
-inline u32 ttcan_get_ttost(struct mttcan_priv *priv)
-{
-	return ttcan_read32(priv, ADR_MTTCAN_TTOST);
-}
-
-static bool validate_matrix_cyc_cnt(u32 cyc_num)
-{
-	if (cyc_num && ((cyc_num + 1) & cyc_num))
-		return false;
-	return true;
-}
-
-int ttcan_set_matrix_limits(struct mttcan_priv *priv,
-			    u32 entt, u32 txew, u32 css, u32 ccm)
-{
-	u32 ttmlm = 0;
-
-	if (!validate_matrix_cyc_cnt(ccm) ||
-	    (txew > 15) || (css > 2) || (entt > 4095)) {
-		pr_err("%s: Invalid parameters\n", __func__);
-		return -1;
-	}
-	ttmlm = (entt << MTT_TTMLM_ENTT_SHIFT) & MTT_TTMLM_ENTT_MASK;
-	ttmlm |= (txew << MTT_TTMLM_TXEW_SHIFT) & MTT_TTMLM_TXEW_MASK;
-	ttmlm |= (css << MTT_TTMLM_CSS_SHIFT) & MTT_TTMLM_CSS_MASK;
-	ttmlm |= (ccm << MTT_TTMLM_CCM_SHIFT) & MTT_TTMLM_CCM_MASK;
-
-	ttcan_write32(priv, ADR_MTTCAN_TTMLM, ttmlm);
-
-	return 0;
-}
-
-#define MTTCAN_TT_TIMEOUT 1000
-int ttcan_set_tur_config(struct mttcan_priv *priv, u16 denominator,
-			 u16 numerator, int local_timing_enable)
-{
-	int timeout = MTTCAN_TT_TIMEOUT;
-	u32 turcf = ttcan_read32(priv, ADR_MTTCAN_TURCF);
-
-	if (!denominator && local_timing_enable) {
-		pr_err("%s: Invalid Denominator value\n", __func__);
-		return -1;
-	}
-
-	if (turcf & MTT_TURCF_ELT_MASK) {
-		turcf &= ~(MTT_TURCF_ELT_MASK);
-		ttcan_write32(priv, ADR_MTTCAN_TURCF, turcf);
-	}
-
-	if (!local_timing_enable)
+	/* CAN clock periods per bit */
+	ratio = bt->brp * (1 + bt->prop_seg + bt->phase_seg1 + bt->phase_seg2);
+	if (!ratio)
 		return 0;
 
-	if (turcf & MTT_TURCF_ELT_MASK) {
-		while ((turcf & MTT_TURCF_ELT_MASK) && timeout) {
-			udelay(1);
-			timeout--;
-			turcf = ttcan_read32(priv, ADR_MTTCAN_TURCF);
-		}
-		if (!timeout) {
-			pr_err("%s: TURCF access is locked\n", __func__);
-			return -1;
-		}
+	dc = min_t(u32, 0x1ffff / ratio, 0x3fff);
+	nc = ratio * dc;
+	if (!dc || nc < 0x10000) {
+		netdev_warn(priv->dev, "no TURCF for %u clocks per bit\n",
+			    ratio);
+		return 0;
 	}
 
-	/* TBD: Take care when the DEN or NUM is programmed
-	 * outside TT Conf mode
-	 */
+	return ((dc << MTT_TURCF_DC_SHIFT) & MTT_TURCF_DC_MASK) |
+	       ((nc - 0x10000) << MTT_TURCF_NCL_SHIFT & MTT_TURCF_NCL_MASK);
+}
 
-	turcf = (numerator << MTT_TURCF_NCL_SHIFT) & MTT_TURCF_NCL_MASK;
-	turcf |= (denominator << MTT_TURCF_DC_SHIFT) & MTT_TURCF_DC_MASK;
-	turcf |= MTT_TURCF_ELT_MASK;
+/* TURCF.DC is locked while TURCF.ELT is set: stop the local time, write
+ * the new configuration and enable the local time again
+ */
+static int mttcan_set_turcf(struct mttcan_priv *priv, u32 turcf)
+{
+	void __iomem *reg = priv->base + ADR_MTTCAN_TURCF;
+	u32 val;
+	int err;
 
-	ttcan_write32(priv, ADR_MTTCAN_TURCF, turcf);
+	writel(0, reg);
+	err = readl_poll_timeout_atomic(reg, val, !(val & MTT_TURCF_ELT_MASK),
+					1, 1000);
+	if (err) {
+		netdev_err(priv->dev, "TURCF locked\n");
+		return err;
+	}
+
+	turcf &= ~MTT_TURCF_ELT_MASK;
+	writel(turcf, reg);
+	writel(turcf | MTT_TURCF_ELT_MASK, reg);
 
 	return 0;
 }
 
-void ttcan_set_trigger_mem_conf(struct mttcan_priv *priv)
+/* Write the TT configuration (trigger memory, TT configuration registers,
+ * Tx buffers) to the controller. CCCR.CCE has to be set.
+ */
+void mttcan_tt_config(struct mttcan_priv *priv)
 {
-	u32 tttmc = 0;
-	u32 rel_start_addr = priv->mram_cfg[MRAM_TMC].off >> 2;
-	u8 elem_num = priv->mram_cfg[MRAM_TMC].num;
+	u32 tttmc, ttocf, turcf;
+	unsigned int tme, i;
 
-	if (elem_num > 64)
-		elem_num = 64;
-
-	tttmc = (elem_num << MTT_TTTMC_TME_SHIFT) & MTT_TTTMC_TME_MASK;
-	tttmc |= (rel_start_addr << MTT_TTTMC_TMSA_SHIFT) &
+	tme = mttcan_write_trigger_mem(priv);
+	tttmc = ((priv->mram_cfg[MRAM_TMC].off >> 2) << MTT_TTTMC_TMSA_SHIFT) &
 		MTT_TTTMC_TMSA_MASK;
-
+	tttmc |= (tme << MTT_TTTMC_TME_SHIFT) & MTT_TTTMC_TME_MASK;
 	ttcan_write32(priv, ADR_MTTCAN_TTTMC, tttmc);
+
+	/* the operation mode (TTOCF.OM) is defined by priv->mode */
+	ttocf = priv->cfg[MTTCAN_CFG_TTOCF] & ~MTT_TTOCF_OM_MASK;
+	ttocf |= (priv->mode << MTT_TTOCF_OM_SHIFT) & MTT_TTOCF_OM_MASK;
+
+	ttcan_write32(priv, ADR_MTTCAN_TTRMC, priv->cfg[MTTCAN_CFG_TTRMC]);
+	ttcan_write32(priv, ADR_MTTCAN_TTOCF, ttocf);
+	ttcan_write32(priv, ADR_MTTCAN_TTMLM, priv->cfg[MTTCAN_CFG_TTMLM]);
+	ttcan_write32(priv, ADR_MTTCAN_TTTS, priv->cfg[MTTCAN_CFG_TTTS]);
+
+	turcf = priv->cfg[MTTCAN_CFG_TURCF];
+	if (!(turcf & MTT_TURCF_DC_MASK))
+		turcf = mttcan_turcf_auto(priv);
+	if (turcf)
+		mttcan_set_turcf(priv, turcf);
+
+	/* Tx buffer contents prepared while the interface was down */
+	for (i = 0; i < MTTCAN_NUM_TXBUF; i++)
+		if (priv->txbuf_valid & BIT(i))
+			ttcan_tx_ded_msg_write(priv, &priv->txbuf[i], i);
+}
+
+/* configuration for event-driven operation */
+void mttcan_event_config(struct mttcan_priv *priv)
+{
+	ttcan_write32(priv, ADR_MTTCAN_TTTMC, 0);
+	ttcan_write32(priv, ADR_MTTCAN_TTOCF, 0);
 }

@@ -36,7 +36,6 @@
 
 #include <asm/io.h>
 
-
 #define MTTCAN_ERR_INTR       (0x1FF9 << 17)
 #define MTTCAN_BUS_OFF        (1 << 25)
 #define MTTCAN_ERR_WARN       (1 << 24)
@@ -44,9 +43,6 @@
 
 #define MTT_CAN_NAPI_WEIGHT	64
 #define MTT_CAN_TX_OBJ_NUM	32
-#define MTT_CAN_MAX_MRAM_ELEMS	9
-#define MTT_MAX_TX_CONF		4
-#define MTT_MAX_RX_CONF		3
 
 #define MTTCAN_HWTS_ROLLOVER	250
 
@@ -87,7 +83,6 @@
 #define TXB_ELEM_HEADER_SIZE	8
 #define RXB_ELEM_HEADER_SIZE	8
 #define TRIG_ELEM_SIZE		8
-
 
 #define CAN_STD_ID 11
 #define CAN_EXT_ID 29
@@ -178,7 +173,6 @@ enum ttcan_timestamp_source {
 	TS_DISABLE2 = 3
 };
 
-
 enum ttcan_mram_item {
 	MRAM_SIDF = 0,
 	MRAM_XIDF,
@@ -191,21 +185,35 @@ enum ttcan_mram_item {
 	MRAM_ELEMS
 };
 
-enum ttcan_tx_conf {
-	TX_CONF_TXB = 0,
-	TX_CONF_TXQ,
-	TX_CONF_QMODE,
-	TX_CONF_BSIZE,
-	TX_CONF_MAX
+/* operating modes, the values are the TTOCF.OM values */
+enum mttcan_mode {
+	MTTCAN_MODE_EVENT = 0,	/* event-driven CAN communication */
+	MTTCAN_MODE_LEVEL1 = 1,	/* TTCAN level 1 */
+	MTTCAN_MODE_LEVEL2 = 2,	/* TTCAN level 2 */
+	MTTCAN_MODE_LEVEL0 = 3,	/* TTCAN level 0 */
 };
 
-enum ttcan_rx_conf {
-	RX_CONF_RXB = 0,
-	RX_CONF_RXF0,
-	RX_CONF_RXF1,
-	RX_CONF_MAX
+/* configuration registers, written to the controller at start */
+enum mttcan_cfg_reg {
+	MTTCAN_CFG_GFC,
+	MTTCAN_CFG_XIDAM,
+	MTTCAN_CFG_TTRMC,
+	MTTCAN_CFG_TTOCF,
+	MTTCAN_CFG_TTMLM,
+	MTTCAN_CFG_TURCF,
+	MTTCAN_CFG_TTIE,
+	MTTCAN_CFG_TTTS,
+	MTTCAN_CFG_NUM
 };
 
+/* STM32MP15: FDCAN TT trigger select register (EVTSEL, SWTDEL) */
+#define ADR_MTTCAN_TTTS		0x300
+
+/* number of filter/trigger/Tx buffer elements in the message RAM layout */
+#define MTTCAN_NUM_SIDF		16
+#define MTTCAN_NUM_XIDF		16
+#define MTTCAN_NUM_TRIG		64
+#define MTTCAN_NUM_TXBUF	32
 
 struct ttcan_mram_elem {
 	u16 off;
@@ -222,7 +230,6 @@ struct ttcan_mram_elem {
  * bit 2 : 1 = CAN FD; 0 = Normal
  * bit 4 : 1 = RX; 0 = Tx Direction
  */
-
 
 struct ttcanfd_frame {
 	u32 can_id;		/* FMT/RTR/ERR/ID */
@@ -302,22 +309,29 @@ struct mttcan_priv {
 	raw_spinlock_t tc_lock; /* lock to protect timecounter infra */
 	spinlock_t tslock; /* lock to protect ioctl */
 	spinlock_t tx_lock; /* lock to protect transmit path */
-	void *std_shadow;
-	void *xtd_shadow;
-	void *tmc_shadow;
-	u32 gfc_reg;
-	u32 xidam_reg;
-	int tt_intrs;
 	int tt_irq;
 	u32 tt_irq_count[MTTCAN_TTIR_NUM];
-	int tt_param[2];
-	u32 mram_param[MTT_CAN_MAX_MRAM_ELEMS];
-	u32 tx_conf[MTT_MAX_TX_CONF]; /*<txb, txq, txq_mode, txb_dsize>*/
-	u32 rx_conf[MTT_MAX_RX_CONF]; /*<rxb_dsize, rxq0_dsize, rxq1_dsize>*/
+	u32 tt_intrs;
+	u32 tt_stop;	/* debug: stop after tt_stop TT interrupts (0: off) */
 	bool hwts_rx_en;
 
+	/* configuration (set while the interface is down, written to the
+	 * controller when the interface is started)
+	 */
+	enum mttcan_mode mode;
+	u32 cfg[MTTCAN_CFG_NUM];
+	u32 sidf[MTTCAN_NUM_SIDF];
+	u32 xidf[MTTCAN_NUM_XIDF][2];
+	u32 trig[MTTCAN_NUM_TRIG][2];
+
+	/* dedicated Tx buffers in time-triggered operation */
+	struct ttcanfd_frame txbuf[MTTCAN_NUM_TXBUF];
+	u32 txbuf_valid;	/* content of txbuf[] is valid */
+	u32 txbuf_add;		/* set the add request at start */
+	u32 txbuf_count[MTTCAN_NUM_TXBUF];	/* Tx events per Tx buffer */
+	u16 txbuf_ts[MTTCAN_NUM_TXBUF];		/* last Tx timestamp */
+
 	/* controller state (former NVIDIA HAL ttcan_controller) */
-	spinlock_t lock;
 	struct ttcan_element_size e_size;
 	struct ttcan_bittiming_fd bt_config;
 	struct ttcan_txbuff_config tx_config;
@@ -327,7 +341,6 @@ struct mttcan_priv {
 	void __iomem *mram_vbase;
 	size_t mram_base;
 	u32    mram_size;
-	u8 tx_buf_dlc[32];
 	u32 intr_enable_reg;
 	u32 intr_tt_enable_reg;
 	u32 ts_prescalar;
@@ -425,7 +438,6 @@ int ttcan_reset_init(struct mttcan_priv *priv);
 int ttcan_set_power(struct mttcan_priv *priv, int value);
 int ttcan_set_config_change_enable(struct mttcan_priv *priv);
 void ttcan_reset_config_change_enable(struct mttcan_priv *priv);
-int ttcan_set_baudrate(struct mttcan_priv *priv, int fdflags);
 
 int ttcan_read_txevt_ram(struct mttcan_priv *priv,
 	u32 read_addr, struct mttcan_tx_evt_element *txevt);
@@ -440,52 +452,24 @@ int ttcan_write_tx_msg_ram(struct mttcan_priv *priv,
 void ttcan_set_rx_buffers_elements(struct mttcan_priv *priv);
 
 int ttcan_set_tx_buffer_addr(struct mttcan_priv *priv);
-int ttcan_tx_fifo_full(struct mttcan_priv *priv);
-bool ttcan_tx_buffers_full(struct mttcan_priv *priv);
 
 int ttcan_tx_fifo_queue_msg(struct mttcan_priv *priv,
 			    struct ttcanfd_frame *ttcanfd);
-int ttcan_tx_fifo_get_free_element(struct mttcan_priv *priv);
 
-int ttcan_tx_buf_req_pending(struct mttcan_priv *priv, u8 index);
 void ttcan_tx_ded_msg_write(struct mttcan_priv *priv,
 			    struct ttcanfd_frame *ttcanfd,
 			    u8 index);
 void ttcan_tx_trigger_msg_transmit(struct mttcan_priv *priv, u8 index);
-int ttcan_tx_msg_buffer_write(struct mttcan_priv *priv,
-				struct ttcanfd_frame *ttcanfd);
-
-void ttcan_prog_std_id_fltrs(struct mttcan_priv *priv, void *std_shadow);
-void ttcan_set_std_id_filter(struct mttcan_priv *priv, void *std_shadow,
-				int filter_index, u8 sft, u8 sfec, u32 sfid1,
-				u32 sfid2);
-u32 ttcan_get_std_id_filter(struct mttcan_priv *priv, int idx);
-
-void ttcan_prog_xtd_id_fltrs(struct mttcan_priv *priv, void *xtd_shadow);
-void ttcan_set_xtd_id_filter(struct mttcan_priv *priv, void *xtd_shadow,
-				int filter_index, u8 eft, u8 efec, u32 efid1,
-				u32 efid2);
-u64 ttcan_get_xtd_id_filter(struct mttcan_priv *priv, int idx);
-
-void ttcan_set_std_id_filter_addr(struct mttcan_priv *priv);
-void ttcan_set_xtd_id_filter_addr(struct mttcan_priv *priv);
-int ttcan_set_gfc(struct mttcan_priv *priv, u32 regval);
-u32 ttcan_get_gfc(struct mttcan_priv *priv);
-
-int ttcan_set_xidam(struct mttcan_priv *priv, u32 regval);
-u32 ttcan_get_xidam(struct mttcan_priv *priv);
 
 void ttcan_set_time_stamp_conf(struct mttcan_priv *priv,
 				u16 timer_prescalar,
 				enum ttcan_timestamp_source time_type);
 void ttcan_set_txevt_fifo_conf(struct mttcan_priv *priv);
-void ttcan_set_xtd_mask_add(struct mttcan_priv *priv, int extid_mask);
+void ttcan_set_std_id_filter_addr(struct mttcan_priv *priv, u32 list_size);
+void ttcan_set_xtd_id_filter_addr(struct mttcan_priv *priv, u32 list_size);
+
 /* Mesg RAM partition */
 void ttcan_mesg_ram_init(struct mttcan_priv *priv);
-int ttcan_mesg_ram_config(struct mttcan_priv *priv,
-		u32 *arr, u32 *tx_conf , u32 *rx_conf);
-int ttcan_controller_init(struct mttcan_priv *priv, u32 irq_flag,
-	u32 tt_irq_flag);
 
 u32 ttcan_read_ecr(struct mttcan_priv *priv);
 u32 ttcan_read_tx_complete_reg(struct mttcan_priv *priv);
@@ -494,7 +478,6 @@ u32 ttcan_read_tx_cancelled_reg(struct mttcan_priv *priv);
 u32 ttcan_read_psr(struct mttcan_priv *priv);
 int ttcan_set_bitrate(struct mttcan_priv *priv);
 int ttcan_tx_req_pending(struct mttcan_priv *priv);
-int ttcan_tx_buff_req_pending(struct mttcan_priv *priv, u8 index);
 
 void ttcan_disable_auto_retransmission(
 		struct mttcan_priv *priv,
@@ -514,39 +497,22 @@ void ttcan_ier_write(struct mttcan_priv *priv, u32 val);
 void ttcan_ttier_write(struct mttcan_priv *priv, u32 val);
 void ttcan_set_intrpts(struct mttcan_priv *priv, int enable);
 
-/* TTCAN APIS */
-void ttcan_set_trigger_mem_conf(struct mttcan_priv *priv);
-int ttcan_set_ttrmc(struct mttcan_priv *priv, u32 regval);
-u32 ttcan_get_ttrmc(struct mttcan_priv *priv);
-
-void ttcan_set_tt_config(struct mttcan_priv *priv, u32 evtp,
-	u32 ecc, u32 egtf, u32 awl, u32 eecs,
-	u32 irto, u32 ldsdl, u32 tm, u32 gen, u32 om);
-void ttcan_set_ttocf(struct mttcan_priv *priv, u32 value);
-u32 ttcan_get_ttocf(struct mttcan_priv *priv);
-void ttcan_set_ttmlm(struct mttcan_priv *priv, u32 value);
-u32 ttcan_get_ttmlm(struct mttcan_priv *priv);
-void ttcan_set_tttmc(struct mttcan_priv *priv, u32 value);
-u32 ttcan_get_tttmc(struct mttcan_priv *priv);
-u32 ttcan_get_cccr(struct mttcan_priv *priv);
-void ttcan_set_txbar(struct mttcan_priv *priv, u32 value);
-u32 ttcan_get_ttost(struct mttcan_priv *priv);
-int ttcan_set_trigger_mem(struct mttcan_priv *priv, void *tmc_shadow,
-	int trig_index,	u16 time_mark, u16 cycle_code, u8 tmin, u8 tmex,
-	u16 trig_type, u8 filter_type, u8 mesg_num);
-u64 ttcan_get_trigger_mem(struct mttcan_priv *priv, int idx);
-
-
-void ttcan_set_ref_mesg(struct mttcan_priv *priv, u32 id,
-	u32 rmps, u32 xtd);
-
-int ttcan_set_matrix_limits(struct mttcan_priv *priv,
-	u32 entt, u32 txew, u32 css, u32 ccm);
-
-int ttcan_set_tur_config(struct mttcan_priv *priv, u16 denominator,
-	u16 numerator, int local_timing_enable);
-
-void ttcan_prog_trigger_mem(struct mttcan_priv *priv, void *tmc_shadow);
-
 u64 ttcan_read_ts_cntr(struct cyclecounter *ccnt);
+
+static inline bool mttcan_tt_mode(const struct mttcan_priv *priv)
+{
+	return priv->mode != MTTCAN_MODE_EVENT;
+}
+
+int mttcan_mram_layout(struct mttcan_priv *priv);
+unsigned int mttcan_used_sidf(struct mttcan_priv *priv);
+unsigned int mttcan_used_xidf(struct mttcan_priv *priv);
+unsigned int mttcan_used_trig(struct mttcan_priv *priv);
+void mttcan_write_filters(struct mttcan_priv *priv);
+unsigned int mttcan_write_trigger_mem(struct mttcan_priv *priv);
+void mttcan_read_tx_buffer(struct mttcan_priv *priv, unsigned int idx,
+			   struct ttcanfd_frame *frame);
+void mttcan_tt_config(struct mttcan_priv *priv);
+void mttcan_event_config(struct mttcan_priv *priv);
+
 #endif
