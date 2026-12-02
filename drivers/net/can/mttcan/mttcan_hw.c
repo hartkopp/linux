@@ -358,39 +358,6 @@ int ttcan_tx_req_pending(struct mttcan_priv *priv)
 	return 0;
 }
 
-int ttcan_tx_buff_req_pending(struct mttcan_priv *priv, u8 index)
-{
-	u32 txbrp_reg;
-	u32 mask = 1 << index;
-
-	txbrp_reg = ttcan_read32(priv, ADR_MTTCAN_TXBRP);
-
-	if (txbrp_reg & mask)
-		return 1;
-	else
-		return 0;
-}
-
-bool ttcan_tx_buffers_full(struct mttcan_priv *priv)
-{
-	u32 txbrp_reg;
-	u32 txfqs_full = 1;
-	u32 mask = (1 << priv->tx_config.ded_buff_num) - 1;
-
-	/* If FIFO/queue is enabled, check if full bit is set */
-	if (priv->tx_config.fifo_q_num)
-		txfqs_full = (ttcan_read32(priv, ADR_MTTCAN_TXFQS) &
-				MTT_TXFQS_TFQF_MASK) >> MTT_TXFQS_TFQF_SHIFT;
-
-	/* Check for pending Tx requests in msg buffer */
-	txbrp_reg = ttcan_read32(priv, ADR_MTTCAN_TXBRP) & mask;
-
-	if ((txbrp_reg == mask) && txfqs_full)
-		return true;
-	else
-		return false;
-}
-
 void ttcan_tx_ded_msg_write(struct mttcan_priv *priv,
 			    struct ttcanfd_frame *ttcanfd,
 			    u8 index)
@@ -398,34 +365,11 @@ void ttcan_tx_ded_msg_write(struct mttcan_priv *priv,
 	u32 ram_addr = priv->mram_cfg[MRAM_TXB].off +
 	    (index * priv->e_size.tx_buffer);
 	ttcan_write_tx_msg_ram(priv, ram_addr, ttcanfd, index);
-	priv->tx_buf_dlc[index] = ttcanfd->d_len;
 }
 
 void ttcan_tx_trigger_msg_transmit(struct mttcan_priv *priv, u8 index)
 {
 	ttcan_write32(priv, ADR_MTTCAN_TXBAR, (1 << index));
-}
-
-int ttcan_tx_msg_buffer_write(struct mttcan_priv *priv,
-			      struct ttcanfd_frame *ttcanfd)
-{
-	int msg_no;
-	u32 txbrp_free = ~ttcan_read32(priv, ADR_MTTCAN_TXBRP);
-
-	/* mask out buffers that are previously reserved by SW */
-	txbrp_free &= ~priv->tx_object;
-
-	/* mask for buffers reserved for Tx message buffers */
-	txbrp_free &= (1 << priv->tx_config.ded_buff_num) - 1;
-
-	msg_no = ffs(txbrp_free) - 1;
-	if (msg_no < 0)
-		return -ENOMEM;
-
-	/* Write to CAN controller message RAM */
-	ttcan_tx_ded_msg_write(priv, ttcanfd, msg_no);
-
-	return msg_no;
 }
 
 int ttcan_set_tx_buffer_addr(struct mttcan_priv *priv)
@@ -465,8 +409,8 @@ int ttcan_set_tx_buffer_addr(struct mttcan_priv *priv)
 		return ret;
 	}
 
-	tx_intr_en = (1 << (priv->tx_config.ded_buff_num
-			+ priv->tx_config.fifo_q_num)) - 1;
+	tx_intr_en = GENMASK(priv->tx_config.ded_buff_num +
+			     priv->tx_config.fifo_q_num - 1, 0);
 	/* Enable TC interrupt for tx buffers + queue */
 	ttcan_write32(priv, ADR_MTTCAN_TXBTIE, tx_intr_en);
 	/* Enable TCF interrupt for tx buffers */
@@ -502,16 +446,6 @@ int ttcan_tx_fifo_queue_msg(struct mttcan_priv *priv,
 
 	return put_idx;
 
-}
-
-/* Check tx fifo status
-*  return 1 if fifo full
-*/
-int ttcan_tx_fifo_full(struct mttcan_priv *priv)
-{
-	u32 txfqs_reg;
-	txfqs_reg = ttcan_read32(priv, ADR_MTTCAN_TXFQS);
-	return (txfqs_reg & MTT_TXFQS_TFQF_MASK) >> MTT_TXFQS_TFQF_SHIFT;
 }
 
 /* Rx Buff Section */
@@ -577,60 +511,10 @@ void ttcan_set_rx_buffers_elements(struct mttcan_priv *priv)
 
 /*  Filters Section */
 
-int ttcan_set_gfc(struct mttcan_priv *priv, u32 regval)
-{
-	int ret = 0;
-	ret = ttcan_write32_check(priv, ADR_MTTCAN_GFC, regval,
-			MTTCAN_GFC_MSK);
-	if (ret)
-		pr_err("%s: unable to set GFC register\n", __func__);
-
-	return ret;
-}
-
-u32 ttcan_get_gfc(struct mttcan_priv *priv)
-{
-	return ttcan_read32(priv, ADR_MTTCAN_GFC);
-}
-
-int ttcan_set_xidam(struct mttcan_priv *priv, u32 regval)
-{
-	int ret = 0;
-	ret = ttcan_write32_check(priv, ADR_MTTCAN_XIDAM, regval,
-			MTTCAN_XIDAM_MSK);
-	if (ret)
-		pr_err("%s: unable to set XIDAM register\n", __func__);
-	return ret;
-}
-
-u32 ttcan_get_xidam(struct mttcan_priv *priv)
-{
-	return ttcan_read32(priv, ADR_MTTCAN_XIDAM);
-}
-
-int ttcan_set_ttrmc(struct mttcan_priv *priv, u32 regval)
-{
-	int ret = 0;
-	ret = ttcan_write32_check(priv, ADR_MTTCAN_TTRMC, regval,
-		MTTCAN_TTRMC_MSK);
-	if (ret)
-		pr_err("%s: unable to set TTRMC register\n", __func__);
-	return ret;
-}
-
-u32 ttcan_get_ttrmc(struct mttcan_priv *priv)
-{
-	return ttcan_read32(priv, ADR_MTTCAN_TTRMC);
-}
-
-void ttcan_set_std_id_filter_addr(struct mttcan_priv *priv)
+void ttcan_set_std_id_filter_addr(struct mttcan_priv *priv, u32 list_size)
 {
 	u32 sidfc_reg = 0;
 	u32 rel_start_addr = priv->mram_cfg[MRAM_SIDF].off >> 2;
-	u32 list_size = priv->mram_cfg[MRAM_SIDF].num;
-
-	if (list_size > 128)
-		list_size = 128;
 
 	sidfc_reg = (rel_start_addr << MTT_SIDFC_FLSSA_SHIFT) &
 	    MTT_SIDFC_FLSSA_MASK;
@@ -638,14 +522,10 @@ void ttcan_set_std_id_filter_addr(struct mttcan_priv *priv)
 	ttcan_write32(priv, ADR_MTTCAN_SIDFC, sidfc_reg);
 }
 
-void ttcan_set_xtd_id_filter_addr(struct mttcan_priv *priv)
+void ttcan_set_xtd_id_filter_addr(struct mttcan_priv *priv, u32 list_size)
 {
 	u32 xidfc_reg = 0;
-	u32 list_size = priv->mram_cfg[MRAM_XIDF].num;
 	u32 rel_start_addr = priv->mram_cfg[MRAM_XIDF].off >> 2;
-
-	if (list_size > 64)
-		list_size = 64;
 
 	xidfc_reg = (rel_start_addr << MTT_XIDFC_FLESA_SHIFT) &
 	    MTT_XIDFC_FLESA_MASK;
@@ -690,14 +570,6 @@ void ttcan_set_txevt_fifo_conf(struct mttcan_priv *priv)
 	priv->tx_config.evt_q_num = evf_size;
 }
 
-void ttcan_set_xtd_mask_add(struct mttcan_priv *priv, int extid_mask)
-{
-	u32 xidam_reg = 0;
-
-	xidam_reg = MTT_XIDAM_EIDM_MASK & 0x1FFFFFFF;
-	ttcan_write32(priv, ADR_MTTCAN_XIDAM, xidam_reg);
-}
-
 u32 ttcan_read_tx_complete_reg(struct mttcan_priv *priv)
 {
 	return ttcan_read32(priv, ADR_MTTCAN_TXBTO);
@@ -716,20 +588,6 @@ u32 ttcan_read_tx_cancelled_reg(struct mttcan_priv *priv)
 u32 ttcan_read_psr(struct mttcan_priv *priv)
 {
 	return ttcan_read32(priv, ADR_MTTCAN_PSR);
-}
-
-int ttcan_controller_init(struct mttcan_priv *priv, u32 irq_flag,
-			  u32 tt_irq_flag)
-{
-	if (!priv) {
-		pr_err("TTCAN controller NULL\n");
-		return -EINVAL;
-	}
-
-	priv->intr_enable_reg = irq_flag;
-	priv->intr_tt_enable_reg = tt_irq_flag;
-	spin_lock_init(&priv->lock);
-	return 0;
 }
 
 u64 ttcan_read_ts_cntr(struct cyclecounter *ccnt)

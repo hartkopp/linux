@@ -9,135 +9,59 @@
 #define CAN_MSG_FLUSH_TIMEOUT	100
 static void mttcan_start(struct net_device *dev);
 
-static int mttcan_hw_init(struct mttcan_priv *priv)
+/* default configuration: event-driven operation, all filters disabled
+ * (GFC: accept non-matching frames into Rx FIFO 0), TURCF calculated from
+ * the bitrate
+ */
+static void mttcan_init_config(struct mttcan_priv *priv)
 {
-	int err = 0;
-	u32 ie = 0, ttie = 0;
+	priv->mode = MTTCAN_MODE_EVENT;
+	memset(priv->cfg, 0, sizeof(priv->cfg));
+	priv->cfg[MTTCAN_CFG_XIDAM] = DEF_MTTCAN_XIDAM;
+	priv->cfg[MTTCAN_CFG_TTIE] = MTTCAN_TTIE_DEFAULT;
 
 	/* High priority messages are read from the Rx FIFOs like all other
 	 * messages, the Tx completion is handled via the Tx event FIFO
 	 * (or Tx complete if no Tx event FIFO is configured).
 	 */
-	ie = 0x3BBEF7FF & ~MTT_IR_HPM_MASK;
-	/* TT interrupts only in time-triggered operation */
-	ttie = priv->tt_param[0] ? MTTCAN_TTIE_DEFAULT : 0;
-	err = ttcan_controller_init(priv, ie, ttie);
-	if (err)
-		return err;
-
-	err = ttcan_mesg_ram_config(priv, (u32 *)priv->mram_param,
-		(u32 *)priv->tx_conf, (u32 *)priv->rx_conf);
-	if (err)
-		return err;
-
-	/* initialize mttcan message RAM with 0s */
-	ttcan_mesg_ram_init(priv);
-
-	err = ttcan_set_config_change_enable(priv);
-	if (err)
-		return err;
-
-	/* Reset XIDAM to default */
-	priv->xidam_reg = DEF_MTTCAN_XIDAM;
-	ttcan_set_xidam(priv, DEF_MTTCAN_XIDAM);
-
-	/* Rx buffers set */
-	ttcan_set_rx_buffers_elements(priv);
-
-	ttcan_set_std_id_filter_addr(priv);
-	ttcan_set_xtd_id_filter_addr(priv);
-
-	ttcan_set_time_stamp_conf(priv, 9, TS_INTERNAL);
-
-	ttcan_set_txevt_fifo_conf(priv);
-	ttcan_set_tx_buffer_addr(priv);
-
-	if (priv->tt_param[0]) {
-		dev_info(priv->device, "TTCAN Enabled\n");
-		ttcan_disable_auto_retransmission(priv, true);
-		ttcan_set_trigger_mem_conf(priv);
-		ttcan_set_tur_config(priv, 0x0800, 0x0000, 1);
-	}
-
-	if (priv->mram_cfg[MRAM_SIDF].num) {
-		priv->std_shadow = devm_kzalloc(priv->device,
-			(priv->mram_cfg[MRAM_SIDF].num * SIDF_ELEM_SIZE),
-			GFP_KERNEL);
-		if (!priv->std_shadow)
-			return -ENOMEM;
-		ttcan_prog_std_id_fltrs(priv, priv->std_shadow);
-	}
-	if (priv->mram_cfg[MRAM_XIDF].num) {
-		priv->xtd_shadow = devm_kzalloc(priv->device,
-			(priv->mram_cfg[MRAM_XIDF].num * XIDF_ELEM_SIZE),
-			GFP_KERNEL);
-		if (!priv->xtd_shadow)
-			return -ENOMEM;
-		ttcan_prog_xtd_id_fltrs(priv, priv->xtd_shadow);
-	}
-	if (priv->mram_cfg[MRAM_TMC].num) {
-		priv->tmc_shadow = devm_kzalloc(priv->device,
-			(priv->mram_cfg[MRAM_TMC].num * TRIG_ELEM_SIZE),
-			GFP_KERNEL);
-		if (!priv->tmc_shadow)
-			return -ENOMEM;
-		ttcan_prog_trigger_mem(priv, priv->tmc_shadow);
-	}
-
-	ttcan_print_version(priv);
+	priv->intr_enable_reg = 0x3BBEF7FF & ~MTT_IR_HPM_MASK;
 
 	raw_spin_lock_init(&priv->tc_lock);
 	spin_lock_init(&priv->tslock);
 	spin_lock_init(&priv->tx_lock);
-
-	return err;
 }
 
-static inline void mttcan_hw_deinit(struct mttcan_priv *priv)
+/* Write the message RAM layout and the configuration of the current
+ * operating mode to the controller. CCCR.CCE has to be set.
+ */
+static int mttcan_config_mram(struct mttcan_priv *priv)
 {
-	ttcan_set_init(priv);
-}
+	int err;
 
-static int mttcan_hw_reinit(struct mttcan_priv *priv)
-{
-	int err = 0;
-
-
-	/* initialize mttcan message RAM with 0s */
-	ttcan_mesg_ram_init(priv);
-
-	err = ttcan_set_config_change_enable(priv);
+	err = mttcan_mram_layout(priv);
 	if (err)
 		return err;
 
-	/* Reset XIDAM to default */
-	ttcan_set_xidam(priv, priv->xidam_reg);
+	/* initialize the message RAM section of this controller with 0s */
+	ttcan_mesg_ram_init(priv);
 
-	/* Rx buffers set */
 	ttcan_set_rx_buffers_elements(priv);
+	mttcan_write_filters(priv);
+	ttcan_write32(priv, ADR_MTTCAN_GFC, priv->cfg[MTTCAN_CFG_GFC]);
+	ttcan_write32(priv, ADR_MTTCAN_XIDAM, priv->cfg[MTTCAN_CFG_XIDAM]);
 
-	ttcan_set_std_id_filter_addr(priv);
-	ttcan_set_xtd_id_filter_addr(priv);
 	ttcan_set_time_stamp_conf(priv, 9, TS_INTERNAL);
 	ttcan_set_txevt_fifo_conf(priv);
+	err = ttcan_set_tx_buffer_addr(priv);
+	if (err)
+		return err;
 
-	ttcan_set_tx_buffer_addr(priv);
+	if (mttcan_tt_mode(priv))
+		mttcan_tt_config(priv);
+	else
+		mttcan_event_config(priv);
 
-	if (priv->tt_param[0]) {
-		dev_info(priv->device, "TTCAN Enabled\n");
-		ttcan_disable_auto_retransmission(priv, true);
-		ttcan_set_trigger_mem_conf(priv);
-		ttcan_set_tur_config(priv, 0x0800, 0x0000, 1);
-	}
-
-	if (priv->mram_cfg[MRAM_SIDF].num)
-		ttcan_prog_std_id_fltrs(priv, priv->std_shadow);
-	if (priv->mram_cfg[MRAM_XIDF].num)
-		ttcan_prog_xtd_id_fltrs(priv, priv->xtd_shadow);
-	if (priv->mram_cfg[MRAM_TMC].num)
-		ttcan_prog_trigger_mem(priv, priv->tmc_shadow);
-
-	return err;
+	return 0;
 }
 
 /* same limits as the M_CAN driver (register field + 1) */
@@ -473,6 +397,21 @@ static void mttcan_tx_event(struct net_device *dev)
 									    timestamp << 16,
 									    NULL);
 			stats->tx_packets++;
+		} else if (mttcan_tt_mode(priv) &&
+			   msg_no < MTTCAN_NUM_TXBUF) {
+			/* transmission from a dedicated Tx buffer in
+			 * time-triggered operation (no echo skb)
+			 */
+			u32 dlc = (txevt.f1 & MTT_TXEVT_ELE_F1_DLC_MASK) >>
+				MTT_TXEVT_ELE_F1_DLC_SHIFT;
+
+			priv->txbuf_count[msg_no]++;
+			priv->txbuf_ts[msg_no] = timestamp;
+			if (txevt.f1 & MTT_TXEVT_ELE_F1_FDF_MASK)
+				stats->tx_bytes += can_fd_dlc2len(dlc);
+			else if (!(txevt.f0 & MTT_TXEVT_ELE_F0_RTR_MASK))
+				stats->tx_bytes += can_cc_dlc2len(dlc);
+			stats->tx_packets++;
 		}
 
 		txefs = ttcan_read32(priv, ADR_MTTCAN_TXEFS);
@@ -566,7 +505,8 @@ static int mttcan_get_berr_counter(const struct net_device *dev,
 	return 0;
 }
 
-static int mttcan_do_set_bittiming(struct net_device *dev)
+/* write the bit timing (called at start with CCCR.CCE set) */
+static int mttcan_set_bittiming(struct net_device *dev)
 {
 	int err = 0;
 	struct mttcan_priv *priv = netdev_priv(dev);
@@ -606,7 +546,7 @@ static void mttcan_controller_config(struct net_device *dev)
 	netdev_dbg(dev, "ctrlmode 0x%x\n", priv->can.ctrlmode);
 	/* enable automatic retransmission */
 	if ((priv->can.ctrlmode & CAN_CTRLMODE_ONE_SHOT) ||
-		priv->tt_param[0])
+	    mttcan_tt_mode(priv))
 		ttcan_disable_auto_retransmission(priv, true);
 	else
 		ttcan_disable_auto_retransmission(priv, false);
@@ -630,7 +570,7 @@ static void mttcan_controller_config(struct net_device *dev)
 		ttcan_set_normal_mode(priv);
 
 	/* set bit timing and start controller */
-	mttcan_do_set_bittiming(dev);
+	mttcan_set_bittiming(dev);
 }
 
 /* Adjust the timer by resetting the timecounter structure periodically */
@@ -669,16 +609,26 @@ static void mttcan_start(struct net_device *dev)
 		priv->can.state = mttcan_psr_to_state(psr);
 
 	mttcan_controller_config(dev);
+	if (mttcan_config_mram(priv))
+		netdev_err(dev, "message RAM configuration failed\n");
+
+	priv->tt_intrs = 0;
+	priv->intr_tt_enable_reg = mttcan_tt_mode(priv) ?
+		priv->cfg[MTTCAN_CFG_TTIE] : 0;
 
 	ttcan_clear_intr(priv);
 	ttcan_clear_tt_intr(priv);
 
-	/* start Tx/Rx and enable protected mode. After a bus-off the
-	 * controller waits for 129 occurrences of bus idle before it takes
-	 * part in the bus activities again.
+	/* start Tx/Rx (and the TT operation) and enable protected mode.
+	 * After a bus-off the controller waits for 129 occurrences of bus
+	 * idle before it takes part in the bus activities again.
 	 */
-	if (!priv->tt_param[0])
-		ttcan_reset_init(priv);
+	ttcan_reset_init(priv);
+
+	/* add requests for the Tx buffers prepared before the start */
+	if (mttcan_tt_mode(priv))
+		ttcan_write32(priv, ADR_MTTCAN_TXBAR,
+			      priv->txbuf_valid & priv->txbuf_add);
 
 	ttcan_set_intrpts(priv, 1);
 }
@@ -723,7 +673,6 @@ static struct net_device *alloc_mttcan_dev(void)
 	priv->dev = dev;
 	priv->can.bittiming_const = &mttcan_normal_bittiming_const;
 	priv->can.fd.data_bittiming_const = &mttcan_data_bittiming_const;
-	priv->can.do_set_bittiming = mttcan_do_set_bittiming;
 	priv->can.do_set_mode = mttcan_set_mode;
 	priv->can.do_get_berr_counter = mttcan_get_berr_counter;
 	priv->can.ctrlmode_supported = CAN_CTRLMODE_LOOPBACK |
@@ -785,8 +734,8 @@ static void mttcan_handle_tt_irq(struct net_device *dev, u32 ttir)
 	for_each_set_bit(bit, &bits, MTTCAN_TTIR_NUM)
 		priv->tt_irq_count[bit]++;
 
-	/* If tt_stop > 0, then stop when TT interrupt count > tt_stop */
-	if (priv->tt_param[1] && priv->tt_intrs++ > priv->tt_param[1])
+	/* debug: stop the controller after tt_stop TT interrupts */
+	if (priv->tt_stop && ++priv->tt_intrs >= priv->tt_stop)
 		ttcan_set_config_change_enable(priv);
 
 	if (err && net_ratelimit()) {
@@ -794,7 +743,7 @@ static void mttcan_handle_tt_irq(struct net_device *dev, u32 ttir)
 		for_each_set_bit(bit, &bits, MTTCAN_TTIR_NUM)
 			netdev_warn(dev, "TT error %s, TTOST 0x%08x\n",
 				    mttcan_ttir_names[bit],
-				    ttcan_get_ttost(priv));
+				    ttcan_read32(priv, ADR_MTTCAN_TTOST));
 	}
 }
 
@@ -926,6 +875,9 @@ static int mttcan_open(struct net_device *dev)
 		goto exit_open_fail;
 	}
 
+	/* TT interrupts on the second interrupt line (if available) */
+	priv->tt_irq_line1 = mttcan_tt_mode(priv) && priv->tt_irq > 0;
+
 	err = request_irq(dev->irq, mttcan_isr, 0, dev->name, dev);
 	if (err < 0) {
 		netdev_err(dev, "failed to request interrupt\n");
@@ -991,17 +943,25 @@ static netdev_tx_t mttcan_start_xmit(struct sk_buff *skb,
 	if (can_dropped_invalid_skb(dev, skb))
 		return NETDEV_TX_OK;
 
+	/* In time-triggered operation the frames are sent from dedicated
+	 * Tx buffers at the time marks of the Tx_Triggers. The Tx buffers
+	 * are written via debugfs, there is no mapping of socket frames.
+	 */
+	if (mttcan_tt_mode(priv)) {
+		if (net_ratelimit())
+			netdev_warn(dev, "no socket transmission in time-triggered mode\n");
+		dev->stats.tx_dropped++;
+		kfree_skb(skb);
+		return NETDEV_TX_OK;
+	}
+
 	if (can_is_canfd_skb(skb))
 		frame->flags |= CAN_FD_FLAG;
 
 	spin_lock_irqsave(&priv->tx_lock, flags);
 
-	/* Write Tx message to controller */
-	msg_no = ttcan_tx_msg_buffer_write(priv,
-			(struct ttcanfd_frame *)frame);
-	if (msg_no < 0)
-		msg_no = ttcan_tx_fifo_queue_msg(priv,
-				(struct ttcanfd_frame *)frame);
+	/* Write Tx message to the Tx FIFO */
+	msg_no = ttcan_tx_fifo_queue_msg(priv, (struct ttcanfd_frame *)frame);
 
 	if (msg_no < 0) {
 		netif_stop_queue(dev);
@@ -1009,10 +969,7 @@ static netdev_tx_t mttcan_start_xmit(struct sk_buff *skb,
 		return NETDEV_TX_BUSY;
 	}
 	can_put_echo_skb(skb, dev, msg_no, 0);
-
-	/* Set go bit for non-TTCAN messages */
-	if (!priv->tt_param[0])
-		ttcan_tx_trigger_msg_transmit(priv, msg_no);
+	ttcan_tx_trigger_msg_transmit(priv, msg_no);
 
 	/* State management for Tx complete/cancel processing */
 	if (test_and_set_bit(msg_no, &priv->tx_object) &&
@@ -1315,37 +1272,13 @@ static int mttcan_probe(struct platform_device *pdev)
 	if (ret)
 		goto exit_free_can;
 
-	/* set device-tree properties */
-
-	/* optional: time-triggered operation (tt-param = <tt_enable tt_stop>) */
-	of_property_read_u32_array(np, "tt-param", priv->tt_param, 2);
-
-	ret = -EINVAL;
-	if (of_property_read_u32_array(np, "tx-config",
-		priv->tx_conf, TX_CONF_MAX)) {
-		dev_err(priv->device, "tx-config missing\n");
-		goto exit_free_can;
-	}
-	if (of_property_read_u32_array(np, "rx-config",
-		priv->rx_conf, RX_CONF_MAX)) {
-		dev_err(priv->device, "rx-config missing\n");
-		goto exit_free_can;
-	}
-	if (of_property_read_u32_array(np, "mram-params",
-			priv->mram_param, MTT_CAN_MAX_MRAM_ELEMS)) {
-		dev_err(priv->device, "mram-param missing\n");
-		goto exit_free_can;
-	}
-
 	priv->base = regs;
 	priv->mram_base = mesg_ram->start;
 	priv->mram_size = mesg_ram->end - mesg_ram->start + 1;
 	priv->mram_vbase = mram_addr;
 
-	/* TT interrupts on the second interrupt line (if available) */
+	/* second interrupt line for the TT interrupts (optional) */
 	priv->tt_irq = platform_get_irq_byname_optional(pdev, "int1");
-	if (priv->tt_param[0] && priv->tt_irq > 0)
-		priv->tt_irq_line1 = true;
 
 	platform_set_drvdata(pdev, dev);
 	SET_NETDEV_DEV(dev, &pdev->dev);
@@ -1355,7 +1288,11 @@ static int mttcan_probe(struct platform_device *pdev)
 	if (ret)
 		goto exit_free_device;
 
-	ret = mttcan_hw_init(priv);
+	mttcan_init_config(priv);
+	ttcan_print_version(priv);
+
+	/* keep the controller in configuration mode until the start */
+	ret = ttcan_set_config_change_enable(priv);
 	if (ret)
 		goto exit_unprepare_clock;
 
@@ -1363,19 +1300,16 @@ static int mttcan_probe(struct platform_device *pdev)
 	if (ret) {
 		dev_err(&pdev->dev, "registering %s failed (err=%d)\n",
 			KBUILD_MODNAME, ret);
-		goto exit_hw_deinit;
+		goto exit_unprepare_clock;
 	}
 
 	timer_setup(&priv->timer, mttcan_timer_cb, 0);
 
-	netdev_info(dev, "%s device registered (irq=%d, %s mode)\n",
-		    KBUILD_MODNAME, dev->irq,
-		    priv->tt_param[0] ? "time-triggered" : "event-driven");
+	netdev_info(dev, "%s device registered (irq=%d, tt irq=%d)\n",
+		    KBUILD_MODNAME, dev->irq, priv->tt_irq);
 
 	return 0;
 
-exit_hw_deinit:
-	mttcan_hw_deinit(priv);
 exit_unprepare_clock:
 	mttcan_unprepare_clock(priv);
 exit_free_device:
@@ -1449,10 +1383,6 @@ static int mttcan_resume(struct platform_device *pdev)
 	if (priv->hwts_rx_en)
 		mod_timer(&priv->timer,
 			jiffies + (msecs_to_jiffies(MTTCAN_HWTS_ROLLOVER)));
-
-	ret = mttcan_hw_reinit(priv);
-	if (ret)
-		return ret;
 
 	if (ndev->flags & IFF_UP)
 		mttcan_start(ndev);
