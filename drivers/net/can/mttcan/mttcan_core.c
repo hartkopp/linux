@@ -738,12 +738,16 @@ static void mttcan_handle_tt_irq(struct net_device *dev, u32 ttir)
 	if (priv->tt_stop && ++priv->tt_intrs >= priv->tt_stop)
 		ttcan_set_config_change_enable(priv);
 
-	if (err && net_ratelimit()) {
+	/* debug level only: a message per TT error from the interrupt
+	 * handler delays the system by milliseconds with a serial console,
+	 * the TT errors are counted in the debugfs file ttir_count
+	 */
+	if (err) {
 		bits = err;
 		for_each_set_bit(bit, &bits, MTTCAN_TTIR_NUM)
-			netdev_warn(dev, "TT error %s, TTOST 0x%08x\n",
-				    mttcan_ttir_names[bit],
-				    ttcan_read32(priv, ADR_MTTCAN_TTOST));
+			netdev_dbg(dev, "TT error %s, TTOST 0x%08x\n",
+				   mttcan_ttir_names[bit],
+				   ttcan_read32(priv, ADR_MTTCAN_TTOST));
 	}
 }
 
