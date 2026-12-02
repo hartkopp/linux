@@ -59,9 +59,6 @@
 /* block period in ms */
 #define TX_BLOCK_PERIOD		200
 
-int mttcan_create_sys_files(struct device *dev);
-void mttcan_delete_sys_files(struct device *dev);
-
 /*      Message RAM config  */
 /*	+-------------------+
  *	|   11 bit filter   |
@@ -292,11 +289,6 @@ struct ttcan_rxbuff_config {
 	u32 rxb_dsize;
 };
 
-struct ttcan_filter_config {
-	u32 std_fltr_size;
-	u32 xtd_fltr_size;
-};
-
 struct mttcan_priv {
 	struct can_priv can;
 	struct can_rx_offload offload;
@@ -330,7 +322,6 @@ struct mttcan_priv {
 	struct ttcan_bittiming_fd bt_config;
 	struct ttcan_txbuff_config tx_config;
 	struct ttcan_rxbuff_config rx_config;
-	struct ttcan_filter_config fltr_config;
 	struct ttcan_mram_elem mram_cfg[MRAM_ELEMS];
 	void __iomem *base;	/* controller regs space should be remapped. */
 	void __iomem *mram_vbase;
@@ -340,9 +331,6 @@ struct mttcan_priv {
 	u32 intr_enable_reg;
 	u32 intr_tt_enable_reg;
 	u32 ts_prescalar;
-	u32 tt_mem_elements;
-	u32 tdc;
-	u32 tdc_offset;
 	bool tt_irq_line1;	/* TT interrupts routed to interrupt line 1 */
 	unsigned long tx_object;
 	unsigned long tx_obj_cancelled;

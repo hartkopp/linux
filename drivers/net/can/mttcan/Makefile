@@ -3,5 +3,5 @@
 
 obj-$(CONFIG_CAN_MTTCAN) += mttcan.o
 
-mttcan-y := mttcan_core.o mttcan_sysfs.o mttcan_hw.o mttcan_intr.o \
-	    mttcan_mram.o mttcan_tt.o
+mttcan-y := mttcan_core.o mttcan_hw.o mttcan_intr.o mttcan_mram.o \
+	    mttcan_tt.o
