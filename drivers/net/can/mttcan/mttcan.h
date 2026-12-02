@@ -331,6 +331,8 @@ struct mttcan_priv {
 	u32 txbuf_count[MTTCAN_NUM_TXBUF];	/* Tx events per Tx buffer */
 	u16 txbuf_ts[MTTCAN_NUM_TXBUF];		/* last Tx timestamp */
 
+	struct dentry *debugfs;
+
 	/* controller state (former NVIDIA HAL ttcan_controller) */
 	struct ttcan_element_size e_size;
 	struct ttcan_bittiming_fd bt_config;
@@ -514,5 +516,12 @@ void mttcan_read_tx_buffer(struct mttcan_priv *priv, unsigned int idx,
 			   struct ttcanfd_frame *frame);
 void mttcan_tt_config(struct mttcan_priv *priv);
 void mttcan_event_config(struct mttcan_priv *priv);
+
+extern const char * const mttcan_ttir_names[MTTCAN_TTIR_NUM];
+
+void mttcan_debugfs_init(struct mttcan_priv *priv);
+void mttcan_debugfs_exit(struct mttcan_priv *priv);
+void mttcan_debugfs_root_init(void);
+void mttcan_debugfs_root_exit(void);
 
 #endif

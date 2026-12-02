@@ -716,7 +716,7 @@ static void mttcan_handle_errors(struct net_device *dev, u32 ir, u32 psr)
 		netdev_warn(dev, "mram Bit error detected and uncorrected\n");
 }
 
-static const char * const mttcan_ttir_names[MTTCAN_TTIR_NUM] = {
+const char * const mttcan_ttir_names[MTTCAN_TTIR_NUM] = {
 	"SBC", "SMC", "CSM", "SOG", "RTMI", "TTMI", "SWE", "GTW", "GTD",
 	"GTE", "TXU", "TXO", "SE1", "SE2", "ELC", "IWT", "WT", "AW", "CER",
 };
@@ -1304,6 +1304,7 @@ static int mttcan_probe(struct platform_device *pdev)
 	}
 
 	timer_setup(&priv->timer, mttcan_timer_cb, 0);
+	mttcan_debugfs_init(priv);
 
 	netdev_info(dev, "%s device registered (irq=%d, tt irq=%d)\n",
 		    KBUILD_MODNAME, dev->irq, priv->tt_irq);
@@ -1326,6 +1327,7 @@ static int mttcan_remove(struct platform_device *pdev)
 	struct net_device *dev = platform_get_drvdata(pdev);
 	struct mttcan_priv *priv = netdev_priv(dev);
 
+	mttcan_debugfs_exit(priv);
 	timer_delete_sync(&priv->timer);
 	unregister_mttcan_dev(dev);
 	mttcan_unprepare_clock(priv);
@@ -1414,7 +1416,25 @@ static struct platform_driver mttcan_plat_driver = {
 #endif
 };
 
-module_platform_driver(mttcan_plat_driver);
+static int __init mttcan_init(void)
+{
+	int err;
+
+	mttcan_debugfs_root_init();
+	err = platform_driver_register(&mttcan_plat_driver);
+	if (err)
+		mttcan_debugfs_root_exit();
+
+	return err;
+}
+module_init(mttcan_init);
+
+static void __exit mttcan_exit(void)
+{
+	platform_driver_unregister(&mttcan_plat_driver);
+	mttcan_debugfs_root_exit();
+}
+module_exit(mttcan_exit);
 MODULE_AUTHOR("Manoj Chourasia <mchourasia@nvidia.com>");
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("Platform CAN bus driver for Bosch M_TTCAN controller");
