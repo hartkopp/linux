@@ -299,8 +299,6 @@ int ttcan_set_bitrate(struct mttcan_priv *priv)
 	}
 
 	if (priv->bt_config.fd_flags & CAN_FD_FLAG) {
-		priv->bt_config.data.tdc = priv->tdc;
-
 		dbtp_reg = ((priv->bt_config.data.phase_seg2 - 1) <<
 			    MTT_DBTP_DTSEG2_SHIFT) & MTT_DBTP_DTSEG2_MASK;
 		dbtp_reg |= ((priv->bt_config.data.phase_seg1 +

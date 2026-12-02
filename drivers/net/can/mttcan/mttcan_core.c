@@ -1366,10 +1366,6 @@ static int mttcan_probe(struct platform_device *pdev)
 		goto exit_hw_deinit;
 	}
 
-	ret = mttcan_create_sys_files(&dev->dev);
-	if (ret)
-		goto exit_unreg_candev;
-
 	timer_setup(&priv->timer, mttcan_timer_cb, 0);
 
 	netdev_info(dev, "%s device registered (irq=%d, %s mode)\n",
@@ -1378,8 +1374,6 @@ static int mttcan_probe(struct platform_device *pdev)
 
 	return 0;
 
-exit_unreg_candev:
-	unregister_mttcan_dev(dev);
 exit_hw_deinit:
 	mttcan_hw_deinit(priv);
 exit_unprepare_clock:
@@ -1399,7 +1393,6 @@ static int mttcan_remove(struct platform_device *pdev)
 	struct mttcan_priv *priv = netdev_priv(dev);
 
 	timer_delete_sync(&priv->timer);
-	mttcan_delete_sys_files(&dev->dev);
 	unregister_mttcan_dev(dev);
 	mttcan_unprepare_clock(priv);
 	platform_set_drvdata(pdev, NULL);
